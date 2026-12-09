@@ -151,7 +151,7 @@ export default function AdminDashboardPage() {
                 {formatCurrency(gmv)}
               </h3>
               <span className="text-[11px] text-zinc-400 mt-0.5 block">
-                Razorpay + COD Settlement
+                Sales across order history
               </span>
             </div>
             <div className="w-12 h-12 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center">

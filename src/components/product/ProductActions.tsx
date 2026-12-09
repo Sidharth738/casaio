@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Heart, ShoppingBag, Zap, Check, ShieldCheck, Truck, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
@@ -8,6 +9,7 @@ import { Badge } from '@/components/ui/Badge';
 import { useCurrency } from '@/hooks/useCurrency';
 import { useCart } from '@/hooks/useCart';
 import { useWishlist } from '@/hooks/useWishlist';
+import { getTaxPresentation } from '@/lib/orders/tax-presentation';
 import type { Product, ProductVariant } from '@/types';
 
 interface ProductActionsProps {
@@ -15,7 +17,8 @@ interface ProductActionsProps {
 }
 
 export function ProductActions({ product }: ProductActionsProps) {
-  const { formatPrice } = useCurrency();
+  const { formatPrice, region } = useCurrency();
+  const taxPresentation = getTaxPresentation(region.code);
   const router = useRouter();
   const { addItem, openCart } = useCart();
   const { isInWishlist, toggleWishlist } = useWishlist();
@@ -112,7 +115,7 @@ export function ProductActions({ product }: ProductActionsProps) {
       </div>
 
       <p className="text-xs text-zinc-500">
-        Inclusive of all taxes. Free insured delivery across India.
+        {taxPresentation.productTaxLabel} Shipping is currently shown as complimentary at checkout. International availability and delivery arrangements depend on your destination and shipping service.
       </p>
 
       {/* Stock Status Indicator */}
@@ -236,7 +239,7 @@ export function ProductActions({ product }: ProductActionsProps) {
             leftIcon={<Zap className="w-4 h-4" />}
             className="w-full text-sm font-medium"
           >
-            Buy Now with Express
+            Buy Now
           </Button>
         </div>
 
@@ -260,16 +263,16 @@ export function ProductActions({ product }: ProductActionsProps) {
         <div className="flex items-start gap-3">
           <Truck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-zinc-900">White Glove Dropship Delivery</p>
-            <p className="text-[11px] text-zinc-500">Dispatched directly from the maker&apos;s workshop. Free door-to-door transit insurance included.</p>
+            <p className="text-xs font-semibold text-zinc-900">International Delivery</p>
+            <p className="text-[11px] text-zinc-500">Delivery estimates depend on your destination and shipping service. Casaio will confirm an estimate once arrangements are available for your address.</p>
           </div>
         </div>
 
         <div className="flex items-start gap-3">
           <RefreshCw className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-zinc-900">7-Day Return Window</p>
-            <p className="text-[11px] text-zinc-500">No questions asked return pickup if damaged or not matching description.</p>
+            <p className="text-xs font-semibold text-zinc-900">Returns &amp; Refunds</p>
+            <p className="text-[11px] text-zinc-500">Eligibility and arrangements are not fully specified yet. See the <Link className="underline" href="/returns-refunds">current policy</Link> and contact Casaio before arranging a return.</p>
           </div>
         </div>
       </div>

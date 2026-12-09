@@ -1,18 +1,18 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
-import { ChevronRight, Star, Store, ShieldCheck } from 'lucide-react';
+import { ChevronRight, Star, Store } from 'lucide-react';
 import { Container } from '@/components/ui/Container';
-import { Badge } from '@/components/ui/Badge';
 import { Card } from '@/components/ui/Card';
 import { ProductImageGallery } from '@/components/product/ProductImageGallery';
 import { ProductActions } from '@/components/product/ProductActions';
 import { ProductCard } from '@/components/product/ProductCard';
 import { ReviewsSection } from '@/components/review/ReviewsSection';
-import { getActiveProductBySlug, getRelatedPublicProducts } from '@/lib/firebase/server-catalog';
-import type { Product } from '@/types';
+import { getActiveProductBySlug, getPublicCategoryBySlug, getRelatedPublicProducts } from '@/lib/firebase/server-catalog';
+import type { Category, Product } from '@/types';
 import { JsonLd } from '@/components/seo/JsonLd';
-import { absoluteUrl, cleanDescription } from '@/lib/seo';
+import { absoluteUrl, cleanDescription, createPageMetadata } from '@/lib/seo';
+import { BASE_CURRENCY } from '@/lib/currency';
 
 interface ProductPageProps {
   params: Promise<{ slug: string }>;
@@ -29,24 +29,20 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
 
   if (!product) {
     return {
-      title: 'Product Not Found | Casaio',
+      title: 'Product Not Found',
       robots: { index: false, follow: false },
     };
   }
 
   const primaryImage = product.images.find((img) => img.isPrimary) ?? product.images[0];
-
-  return {
+  const description = cleanDescription(product.shortDescription || product.description || product.title);
+  return createPageMetadata({
     title: product.title,
-    description: cleanDescription(product.shortDescription ?? product.description),
-    alternates: { canonical: `/products/${product.slug}` },
-    openGraph: {
-      title: product.title,
-      description: cleanDescription(product.shortDescription ?? product.description),
-      url: absoluteUrl(`/products/${product.slug}`),
-      images: primaryImage ? [{ url: primaryImage.url, alt: product.title }] : [],
-    },
-  };
+    description,
+    path: `/products/${product.slug}`,
+    image: primaryImage?.url,
+    imageAlt: primaryImage?.altText || product.title,
+  });
 }
 
 export const revalidate = 60;
@@ -66,11 +62,13 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
   }
 
   let relatedProducts: Product[] = [];
-  try {
-    relatedProducts = await getRelatedPublicProducts(product.categorySlug, product.id, 4);
-  } catch {
-    relatedProducts = [];
-  }
+  let category: Category | null = null;
+  [relatedProducts, category] = await Promise.all([
+    getRelatedPublicProducts(product.categorySlug, product.id, 4).catch(() => []),
+    getPublicCategoryBySlug(product.categorySlug).catch(() => null),
+  ]);
+  const categoryHref = category ? `/categories/${category.slug}` : '/categories';
+  const categoryName = category?.name ?? product.categorySlug.replace(/-/g, ' ');
 
   return (
     <div className="py-8 sm:py-12">
@@ -79,14 +77,15 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
           '@context': 'https://schema.org',
           '@type': 'Product',
           name: product.title,
-          description: cleanDescription(product.description, 500),
-          image: product.images.filter((image) => image.url).map((image) => image.url),
-          sku: product.sku,
-          brand: { '@type': 'Brand', name: product.sellerStoreName },
+          description: cleanDescription(product.description || product.title, 500),
+          image: product.images
+            .filter((image) => image.url && image.mediaType !== 'video')
+            .map((image) => image.url),
+          ...(product.sku ? { sku: product.sku } : {}),
           offers: {
             '@type': 'Offer',
             url: absoluteUrl(`/products/${product.slug}`),
-            priceCurrency: 'INR',
+            priceCurrency: BASE_CURRENCY,
             price: product.price,
             availability: product.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
           },
@@ -106,7 +105,18 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
           itemListElement: [
             { '@type': 'ListItem', position: 1, name: 'Home', item: absoluteUrl('/') },
             { '@type': 'ListItem', position: 2, name: 'Products', item: absoluteUrl('/products') },
-            { '@type': 'ListItem', position: 3, name: product.title, item: absoluteUrl(`/products/${product.slug}`) },
+            ...(category ? [{
+              '@type': 'ListItem',
+              position: 3,
+              name: category.name,
+              item: absoluteUrl(categoryHref),
+            }] : []),
+            {
+              '@type': 'ListItem',
+              position: category ? 4 : 3,
+              name: product.title,
+              item: absoluteUrl(`/products/${product.slug}`),
+            },
           ],
         }}
       />
@@ -122,10 +132,10 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
           </Link>
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           <Link
-            href={`/categories/${product.categorySlug}`}
+            href={categoryHref}
             className="hover:text-zinc-900 transition-colors"
           >
-            {product.categorySlug.replace(/-/g, ' ')}
+            {categoryName}
           </Link>
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
           <span className="text-zinc-900 font-medium truncate max-w-xs">{product.title}</span>
@@ -140,16 +150,14 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
 
           {/* Right Column: Details & Purchasing Actions */}
           <div className="lg:col-span-5 space-y-6">
-            {/* Seller & Verification badge */}
+            {/* Seller name */}
             <div className="flex items-center justify-between text-xs">
               <div className="flex items-center gap-1.5 text-zinc-600">
                 <Store className="w-3.5 h-3.5 text-orange-600" />
                 <span>Curated by</span>
                 <span className="font-semibold text-zinc-900">{product.sellerStoreName}</span>
               </div>
-              <Badge variant="outline" size="sm" className="text-[10px]">
-                Verified Partner
-              </Badge>
+              <span className="text-[11px] text-zinc-500">Seller</span>
             </div>
 
             {/* Product Title */}
@@ -158,26 +166,29 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
             </h1>
 
             {/* Rating & Review summary */}
-            <div className="flex items-center gap-2">
-              <div className="flex items-center text-orange-500">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <Star
-                    key={i}
-                    className={`w-4 h-4 ${
-                      i < Math.floor(product.ratings.average || 5)
-                        ? 'fill-orange-500 text-orange-500'
-                        : 'text-zinc-300'
-                    }`}
-                  />
-                ))}
+            {product.ratings.count > 0 && (
+              <div className="flex items-center gap-2">
+                <div role="img" className="flex items-center text-orange-500" aria-label={`${product.ratings.average.toFixed(1)} out of 5 stars`}>
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <Star
+                      key={i}
+                      aria-hidden="true"
+                      className={`w-4 h-4 ${
+                        i < Math.floor(product.ratings.average)
+                          ? 'fill-orange-500 text-orange-500'
+                          : 'text-zinc-300'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <span className="text-xs font-semibold text-zinc-800">
+                  {product.ratings.average.toFixed(1)}
+                </span>
+                <span className="text-xs text-zinc-500">
+                  ({product.ratings.count} {product.ratings.count === 1 ? 'review' : 'reviews'})
+                </span>
               </div>
-              <span className="text-xs font-semibold text-zinc-800">
-                {product.ratings.average ? product.ratings.average.toFixed(1) : '5.0'}
-              </span>
-              <span className="text-xs text-zinc-400">
-                ({product.ratings.count || 12} customer reviews)
-              </span>
-            </div>
+            )}
 
             {/* Short overview */}
             {product.shortDescription && (
@@ -203,12 +214,8 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
                 <div>
                   <dt className="text-zinc-400 uppercase tracking-wider">Category</dt>
                   <dd className="font-medium text-zinc-800 capitalize mt-0.5">
-                    {product.categorySlug.replace(/-/g, ' ')}
+                    {categoryName}
                   </dd>
-                </div>
-                <div>
-                  <dt className="text-zinc-400 uppercase tracking-wider">Fulfillment Model</dt>
-                  <dd className="font-medium text-zinc-800 mt-0.5">Direct Dropship (Workshop)</dd>
                 </div>
                 <div>
                   <dt className="text-zinc-400 uppercase tracking-wider">Available Stock</dt>
@@ -247,7 +254,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
           </div>
         </section>
 
-        {/* Verified Workshop / Seller Spotlight Card */}
+        {/* Seller information */}
         <section className="mt-12">
           <Card className="p-6 sm:p-8 bg-[#F5F2EB]/60 border-zinc-200/80">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -260,22 +267,10 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
                     <h3 className="font-serif font-bold text-base text-zinc-950">
                       {product.sellerStoreName}
                     </h3>
-                    <Badge variant="accent" size="sm">
-                      Certified Workshop
-                    </Badge>
                   </div>
                   <p className="text-xs text-zinc-500 mt-0.5">
-                    Ships directly to your doorstep with certified multi-point quality assurance.
+                    Seller for this product.
                   </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-3">
-                <div className="text-right hidden sm:block">
-                  <div className="flex items-center justify-end gap-1 text-xs font-semibold text-zinc-900">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>100% Quality Vetted</span>
-                  </div>
-                  <p className="text-[11px] text-zinc-400">On-time fulfillment rate: 98.4%</p>
                 </div>
               </div>
             </div>
@@ -285,7 +280,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
         {/* Live Customer Reviews Section */}
         <ReviewsSection
           productId={product.id}
-          initialRating={product.ratings?.average ?? 5}
+          initialRating={product.ratings?.average ?? 0}
           initialCount={product.ratings?.count ?? 0}
         />
 
@@ -302,7 +297,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
                 </h2>
               </div>
               <Link
-                href={`/categories/${product.categorySlug}`}
+                href={categoryHref}
                 className="text-xs font-semibold text-zinc-800 hover:text-orange-700 flex items-center gap-1"
               >
                 <span>View Full Sanctuary</span>

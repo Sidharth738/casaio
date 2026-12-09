@@ -21,6 +21,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { useCurrency } from '@/hooks/useCurrency';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
+import { getTaxPresentation } from '@/lib/orders/tax-presentation';
 
 export default function OrderConfirmationPage() {
   const params = useParams();
@@ -77,6 +78,7 @@ export default function OrderConfirmationPage() {
 
   const confirmationState = getPaymentConfirmationState(order);
   const isConfirmed = confirmationState === 'confirmed';
+  const taxPresentation = getTaxPresentation(order.shippingAddress.country, order.pricing.taxRate);
 
   return (
     <div className="py-12 bg-[#FAFAF8] min-h-screen">
@@ -120,7 +122,7 @@ export default function OrderConfirmationPage() {
               <div>
                 <p className="text-xs font-semibold text-zinc-900">Current Status</p>
                   <p className="text-[11px] text-zinc-500">
-                  {isConfirmed ? 'Direct dispatch being prepared by artisan ateliers' : 'Order fulfillment will proceed after payment confirmation'}
+                  {isConfirmed ? 'Order confirmed. Shipping arrangements depend on your destination and shipping service.' : 'Order fulfillment will proceed after payment confirmation'}
                 </p>
               </div>
             </div>
@@ -144,7 +146,7 @@ export default function OrderConfirmationPage() {
                 2
               </div>
               <p className="text-xs font-bold text-zinc-900">Processing</p>
-              <p className="text-[10px] text-zinc-400">Atelier packing</p>
+              <p className="text-[10px] text-zinc-400">Order processing</p>
             </div>
 
             <div className="space-y-1.5 opacity-40">
@@ -152,7 +154,7 @@ export default function OrderConfirmationPage() {
                 3
               </div>
               <p className="text-xs font-bold text-zinc-900">Shipped</p>
-              <p className="text-[10px] text-zinc-400">In transit</p>
+              <p className="text-[10px] text-zinc-400">Shipping update</p>
             </div>
 
             <div className="space-y-1.5 opacity-40">
@@ -160,7 +162,7 @@ export default function OrderConfirmationPage() {
                 4
               </div>
               <p className="text-xs font-bold text-zinc-900">Delivered</p>
-              <p className="text-[10px] text-zinc-400">Doorstep delivery</p>
+              <p className="text-[10px] text-zinc-400">Delivery update</p>
             </div>
           </div>
         </div>
@@ -199,7 +201,7 @@ export default function OrderConfirmationPage() {
             {/* Price breakdown */}
             <div className="pt-4 border-t border-zinc-100 space-y-2 text-xs">
               <div className="flex justify-between text-zinc-600">
-                <span>Items Subtotal (GST-inclusive)</span>
+                <span>{taxPresentation.itemsSubtotalLabel}</span>
                 <span className="font-mono">{formatPrice(order.pricing.subtotal)}</span>
               </div>
               {order.pricing.discountAmount > 0 && (
@@ -210,12 +212,12 @@ export default function OrderConfirmationPage() {
               )}
               {typeof order.pricing.taxRate === 'number' && typeof order.pricing.taxAmount === 'number' && (
                 <div className="flex justify-between text-zinc-600">
-                  <span>Includes GST ({Math.round(order.pricing.taxRate * 100)}%)</span>
+                  <span>{taxPresentation.taxLabel}</span>
                 <span className="font-mono">{formatPrice(order.pricing.taxAmount)}</span>
                 </div>
               )}
               <div className="flex justify-between text-zinc-600">
-                <span>Insured Courier Delivery</span>
+                <span>Shipping charge</span>
                 <span className="text-emerald-700 font-bold uppercase text-[11px]">Free</span>
               </div>
               <div className="pt-3 border-t border-zinc-200 flex justify-between items-baseline font-bold text-zinc-950">

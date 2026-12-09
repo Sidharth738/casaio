@@ -7,12 +7,13 @@ import { getPublicCategories } from '@/lib/firebase/server-catalog';
 import type { Category } from '@/types';
 import { Layers } from 'lucide-react';
 import { getRenderableImageUrl } from '@/lib/utils';
+import { createPageMetadata } from '@/lib/seo';
 
-export const metadata: Metadata = {
+export const metadata: Metadata = createPageMetadata({
   title: 'Shop Home Furniture & Decor Categories',
   description: 'Explore curated collections of premium home furnishings, lighting, decor, and lifestyle objects.',
-  alternates: { canonical: '/categories' },
-};
+  path: '/categories',
+});
 
 // Revalidate every 30 minutes — categories change infrequently
 export const revalidate = 60;

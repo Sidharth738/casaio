@@ -18,9 +18,9 @@ export function Footer() {
               <Truck className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">Inspected Shipping</h2>
+              <h2 className="text-sm font-semibold text-white">Shipping Information</h2>
               <p className="text-xs text-zinc-400 mt-1">
-                Fast & secure delivery nationwide with real-time milestone tracking.
+                Delivery estimates depend on your destination and shipping service. Check your account for order updates.
               </p>
             </div>
           </div>
@@ -32,7 +32,7 @@ export function Footer() {
             <div>
               <h2 className="text-sm font-semibold text-white">Flexible Payments</h2>
               <p className="text-xs text-zinc-400 mt-1">
-                Razorpay Online (UPI, Cards, Netbanking) & Cash on Delivery supported.
+                Pay online through Razorpay. Available payment methods are shown at checkout.
               </p>
             </div>
           </div>
@@ -42,9 +42,9 @@ export function Footer() {
               <RotateCcw className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">7-Day Easy Returns</h2>
+              <h2 className="text-sm font-semibold text-white">Returns &amp; Refunds</h2>
               <p className="text-xs text-zinc-400 mt-1">
-                Hassle-free replacement or refund guarantee on damaged or incorrect items.
+                Eligibility and return arrangements are not fully specified yet. Review the policy before arranging a return.
               </p>
             </div>
           </div>
@@ -88,8 +88,8 @@ export function Footer() {
               <li><Link href="/categories/lighting" className="hover:text-orange-400 transition-colors">Architectural Lighting</Link></li>
               <li><Link href="/categories/decor" className="hover:text-orange-400 transition-colors">Artisan Home Decor</Link></li>
               <li><Link href="/categories/kitchen" className="hover:text-orange-400 transition-colors">Dining & Kitchen</Link></li>
-              <li><Link href="/categories/bed-bath" className="hover:text-orange-400 transition-colors">Bed & Bath Linen</Link></li>
-              <li><Link href="/products?isFeatured=true" className="hover:text-orange-400 transition-colors">Featured New Arrivals</Link></li>
+              <li><Link href="/categories/bedroom" className="hover:text-orange-400 transition-colors">Bedroom Sanctuary</Link></li>
+              <li><Link href="/products?sort=newest" className="hover:text-orange-400 transition-colors">New Arrivals</Link></li>
             </ul>
           </div>
 
@@ -99,9 +99,11 @@ export function Footer() {
               Customer Experience
             </h2>
             <ul className="space-y-2.5 text-xs text-zinc-400">
-              <li><Link href="/account/orders" className="hover:text-orange-400 transition-colors">Track Order Status</Link></li>
+              <li><Link href="/account/orders" className="hover:text-orange-400 transition-colors">Order Status</Link></li>
               <li><Link href="/shipping-policy" className="hover:text-orange-400 transition-colors">Shipping & Delivery</Link></li>
               <li><Link href="/returns-refunds" className="hover:text-orange-400 transition-colors">Returns & Exchanges</Link></li>
+              <li><Link href="/privacy" className="hover:text-orange-400 transition-colors">Privacy Policy</Link></li>
+              <li><Link href="/terms" className="hover:text-orange-400 transition-colors">Terms of Service</Link></li>
               <li><Link href="/faq" className="hover:text-orange-400 transition-colors">Help & FAQ</Link></li>
               <li><Link href="/contact" className="hover:text-orange-400 transition-colors">Contact Support</Link></li>
             </ul>
@@ -115,8 +117,6 @@ export function Footer() {
             <ul className="space-y-2.5 text-xs text-zinc-400">
               <li><Link href="/seller/register" className="hover:text-orange-400 transition-colors">Sell on Casaio</Link></li>
               <li><Link href="/seller/dashboard" className="hover:text-orange-400 transition-colors">Seller Portal Login</Link></li>
-              <li><Link href="/seller/guidelines" className="hover:text-orange-400 transition-colors">Supplier Standards</Link></li>
-              <li><Link href="/seller/dropship-faq" className="hover:text-orange-400 transition-colors">Dropship Logistics</Link></li>
             </ul>
             <a
               href="https://www.instagram.com/casaio.official/"
@@ -155,7 +155,6 @@ export function Footer() {
           <span className="px-2 py-1 bg-zinc-900 rounded border border-zinc-800 font-mono">Razorpay</span>
           <span className="px-2 py-1 bg-zinc-900 rounded border border-zinc-800 font-mono">UPI</span>
           <span className="px-2 py-1 bg-zinc-900 rounded border border-zinc-800 font-mono">Cards</span>
-          <span className="px-2 py-1 bg-zinc-900 rounded border border-zinc-800 font-mono">Cash on Delivery</span>
         </div>
       </div>
     </footer>

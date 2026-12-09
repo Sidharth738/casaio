@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { resolve } from 'node:path';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
+import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
 
 const originalResolveFilename = Module._resolveFilename;
 Module._resolveFilename = function (request, ...args) {
@@ -79,13 +80,16 @@ beforeEach(() => {
     authCalls.push(['revokeRefreshTokens', uid]);
     if (options.failRevocation) throw Object.assign(new Error('private revocation failure'), { code: 'auth/internal-error' });
   });
-  mock.method(adminDb, 'collection', (name) => ({
-    doc: (id = `audit-${audits.length + 1}`) => ref(name, id),
-    add: async (value) => {
-      notifications.push(value);
-      return ref(name, `notification-${notifications.length}`);
-    },
-  }));
+  mock.method(adminDb, 'collection', (name) => {
+    if (name === 'policyAcceptances') return currentPolicyAcceptanceCollection();
+    return {
+      doc: (id = `audit-${audits.length + 1}`) => ref(name, id),
+      add: async (value) => {
+        notifications.push(value);
+        return ref(name, `notification-${notifications.length}`);
+      },
+    };
+  });
   mock.method(adminDb, 'runTransaction', async (callback) => {
     const writes = [];
     const transaction = {

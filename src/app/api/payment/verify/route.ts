@@ -4,12 +4,13 @@ import Razorpay from 'razorpay';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebase/admin';
 import { requireServerUser } from '@/lib/firebase/server-auth';
-import { configureRazorpayTimeout, getActivePaymentAttemptRef, getCaptureReconciliationReason, isCapturedPaymentForOrder } from '@/lib/payment/attempts';
+import { configureRazorpayTimeout, getActivePaymentAttemptRef, getCaptureReconciliationReason, getCheckoutLaunchClaimRef, isCapturedPaymentForOrder } from '@/lib/payment/attempts';
 import { getRazorpayConfiguration } from '@/lib/payment/razorpay-config';
 import { RazorpayConfigurationError } from '@/lib/payment/razorpay-config-core';
 import { rupeesToPaise } from '@/lib/orders/money';
 import { stageOnlineReservationConsumed } from '@/lib/coupons/user-usage';
 import { getPaymentConfirmationState } from '@/lib/payment/confirmation-state';
+import { buildPaymentObservedClaimUpdate } from '@/lib/payment/checkout-launch-claim-state';
 
 export async function GET(req: NextRequest) {
   try {
@@ -115,13 +116,20 @@ export async function POST(req: NextRequest) {
     const result = await adminDb.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(orderRef);
       const activeAttemptRef = getActivePaymentAttemptRef(user.uid);
-      const activeAttemptSnap = await transaction.get(activeAttemptRef);
+      const claimRef = getCheckoutLaunchClaimRef(orderId);
+      const [activeAttemptSnap, claimSnap] = await Promise.all([
+        transaction.get(activeAttemptRef), transaction.get(claimRef),
+      ]);
       const currentOrder = snapshot.data();
       if (!snapshot.exists || !currentOrder || currentOrder.customerId !== user.uid) return 'missing';
       if (currentOrder.payment?.method !== 'razorpay' || currentOrder.payment?.razorpayOrderId !== razorpayOrderId) return 'order-mismatch';
 
       if (currentOrder.payment?.status === 'captured') {
         await stageOnlineReservationConsumed(transaction, adminDb, currentOrder, orderId, now);
+        const claimUpdate = claimSnap.exists
+          ? buildPaymentObservedClaimUpdate(claimSnap.data(), razorpayOrderId, razorpayPaymentId, now)
+          : undefined;
+        if (claimUpdate) transaction.update(claimRef, claimUpdate);
         if (currentOrder.payment?.razorpayPaymentId === razorpayPaymentId) {
           if (getPaymentConfirmationState(currentOrder) === 'confirmed') return 'already-captured';
           transaction.update(orderRef, {
@@ -148,6 +156,10 @@ export async function POST(req: NextRequest) {
       const reconciliationRequired = currentNeedsReconciliation || Boolean(reconciliationReason);
 
       await stageOnlineReservationConsumed(transaction, adminDb, currentOrder, orderId, now);
+      const claimUpdate = claimSnap.exists
+        ? buildPaymentObservedClaimUpdate(claimSnap.data(), razorpayOrderId, razorpayPaymentId, now)
+        : undefined;
+      if (claimUpdate) transaction.update(claimRef, claimUpdate);
 
       transaction.update(orderRef, {
         'payment.status': 'captured',

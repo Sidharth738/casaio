@@ -23,6 +23,7 @@ export function getSafeProductImageSource(value: unknown): string | null {
   // and render the media through our proxy route instead of exposing it in a
   // public URL.
   if (!source.startsWith('http://') && !source.startsWith('https://')) {
+    if (!/^[A-Za-z0-9_-]{1,256}$/.test(source)) return null;
     return `/api/telegram/media?fileId=${encodeURIComponent(source)}`;
   }
 

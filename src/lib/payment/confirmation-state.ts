@@ -32,7 +32,9 @@ export function getPaymentConfirmationState(order: PersistedOrderPaymentState): 
     return order.orderStatus && order.orderStatus !== 'pending' ? 'confirmed' : 'pending';
   }
 
-  if (payment?.status === 'failed') return 'failed';
+  // Razorpay payment.failed applies to an attempt. Orders API does not expose
+  // a terminal failed order state, so a saved failure must remain recoverable.
+  if (payment?.status === 'failed') return 'pending';
   if (payment?.status !== 'captured') return 'pending';
 
   // Captured payment with an order that was not advanced is an inconsistency, not

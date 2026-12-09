@@ -162,12 +162,12 @@ export function CartDrawer() {
                   </span>
                 </div>
                 <div className="flex justify-between text-zinc-600">
-                  <span>Insured Express Shipping</span>
-                  <span className="text-emerald-700 font-semibold">FREE</span>
+                  <span>Shipping charge</span>
+                  <span className="text-emerald-700 font-semibold">Complimentary</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 pt-1">
                   <ShieldCheck className="w-3.5 h-3.5 text-orange-600" />
-                  <span>GST inclusive. Multi-point artisan inspection guaranteed.</span>
+                  <span>International delivery arrangements depend on your destination and shipping service.</span>
                 </div>
               </div>
 

@@ -5,6 +5,7 @@ import { getProductDeletionBlockReason } from '@/lib/products/deletion';
 import { revalidatePath } from 'next/cache';
 import { processSellerProductUpdate } from '@/lib/products/seller-update';
 import { FieldValue } from 'firebase-admin/firestore';
+import { validateProductPackagingAssignment } from '@/lib/products/packaging-profiles';
 
 export async function PUT(
   req: NextRequest,
@@ -37,19 +38,28 @@ export async function PUT(
           const category = snapshot.data();
           return category ? { slug: category.slug, isActive: category.isActive } : null;
         },
+        getPackagingProfile: async (profileId) => {
+          const snapshot = await adminDb.collection('packagingProfiles').doc(profileId).get();
+          return snapshot.exists ? snapshot.data() ?? null : null;
+        },
         findProductIdsBySlug: async (slug) => {
           const snapshot = await adminDb.collection('products').where('slug', '==', slug).get();
           return snapshot.docs.map((product) => product.id);
         },
         updateProduct: async (productId, updates) => {
-          const { costPerItem, ...publicUpdates } = updates;
+          const { costPerItem, packageDimensions, packagingProfileId, productWeightKg, ...publicUpdates } = updates;
           const batch = adminDb.batch();
           batch.update(adminDb.collection('products').doc(productId), {
             ...publicUpdates,
             ...(costPerItem !== undefined ? { costPerItem: FieldValue.delete() } : {}),
           });
-          if (costPerItem !== undefined) {
-            batch.set(adminDb.collection('productPrivate').doc(productId), { costPerItem }, { merge: true });
+          if (costPerItem !== undefined || packageDimensions !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+            batch.set(adminDb.collection('productPrivate').doc(productId), {
+              ...(costPerItem !== undefined ? { costPerItem } : {}),
+              ...(packageDimensions !== undefined ? { packageDimensions } : {}),
+              ...(packagingProfileId !== undefined ? { packagingProfileId: packagingProfileId === null ? FieldValue.delete() : packagingProfileId } : {}),
+              ...(productWeightKg !== undefined ? { productWeightKg: productWeightKg === null ? FieldValue.delete() : productWeightKg } : {}),
+            }, { merge: true });
           }
           await batch.commit();
         },
@@ -79,8 +89,24 @@ export async function PUT(
     const updates = { ...(body as Record<string, unknown>) };
     delete updates.sellerId;
 
+    if (updates.packageDimensions !== undefined) {
+      return NextResponse.json({ error: 'Use a centrally configured packaging profile; product dimensions cannot be submitted directly.' }, { status: 400 });
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, 'packagingProfileId') ||
+        Object.prototype.hasOwnProperty.call(updates, 'productWeightKg')) {
+      const profileId = updates.packagingProfileId;
+      const profileSnap = typeof profileId === 'string'
+        ? await adminDb.collection('packagingProfiles').doc(profileId).get()
+        : null;
+      const assignment = validateProductPackagingAssignment({
+        packagingProfileId: profileId,
+        productWeightKg: updates.productWeightKg,
+      }, profileSnap?.data());
+      if (!assignment.valid) return NextResponse.json({ error: assignment.error }, { status: 400 });
+    }
+
     const now = new Date().toISOString();
-    const { costPerItem, ...publicUpdates } = updates;
+    const { costPerItem, packagingProfileId, productWeightKg, ...publicUpdates } = updates;
     const sanitizedUpdates = {
       ...publicUpdates,
       ...(costPerItem !== undefined ? { costPerItem: FieldValue.delete() } : {}),
@@ -91,8 +117,12 @@ export async function PUT(
 
     const productBatch = adminDb.batch();
     productBatch.update(docRef, sanitizedUpdates);
-    if (costPerItem !== undefined) {
-      productBatch.set(adminDb.collection('productPrivate').doc(id), { costPerItem }, { merge: true });
+    if (costPerItem !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+      productBatch.set(adminDb.collection('productPrivate').doc(id), {
+        ...(costPerItem !== undefined ? { costPerItem } : {}),
+        ...(packagingProfileId !== undefined ? { packagingProfileId: packagingProfileId === null ? FieldValue.delete() : packagingProfileId } : {}),
+        ...(productWeightKg !== undefined ? { productWeightKg: productWeightKg === null ? FieldValue.delete() : productWeightKg } : {}),
+      }, { merge: true });
     }
     await productBatch.commit();
 

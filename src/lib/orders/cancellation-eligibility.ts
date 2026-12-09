@@ -1,3 +1,5 @@
+import { isBeforeSupplierWorkForCancellation } from './fulfillment-validation';
+
 interface CancellationEligibilityInput {
   orderStatus?: unknown;
   cancellationStatus?: unknown;
@@ -9,13 +11,13 @@ interface CancellationEligibilityInput {
     reconciliationRequired?: unknown;
   } | null;
 }
-
 /** UI visibility only; the authenticated cancellation route remains authoritative. */
 export function isCustomerCancellationEligible(order: CancellationEligibilityInput | null | undefined) {
   if (!order || !['pending', 'confirmed'].includes(String(order.orderStatus))) return false;
   if (order.cancellationStatus === 'processing' || order.cancellationStatus === 'completed') return false;
   if (!Array.isArray(order.items) || order.items.length === 0 ||
-      order.items.some((item) => !item || typeof item !== 'object' || item.fulfillmentStatus !== 'pending')) {
+      order.items.some((item) => !item || typeof item !== 'object' ||
+        !isBeforeSupplierWorkForCancellation(item.fulfillmentStatus as import('@/types').FulfillmentStatus))) {
     return false;
   }
 

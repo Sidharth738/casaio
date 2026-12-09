@@ -1,5 +1,9 @@
 import type { OrderItem, OrderPricing, ProductVariant, UserAddress } from '@/types';
 import { paiseToRupees, rupeesToPaise } from '@/lib/orders/money';
+import { getInitialLaunchCountry } from '@/lib/currency';
+import { isIndianPinCode, normalizeIndianMobileNumber } from '@/lib/address/india-validation';
+import { ProductPackageDimensionsSchema } from '@/lib/products/package-dimensions';
+import { isValidPackagingProfileSnapshot } from '@/lib/products/packaging-profiles';
 
 const GST_RATE_PERCENT = 18;
 const GST_INCLUSIVE_DENOMINATOR = 100 + GST_RATE_PERCENT;
@@ -163,27 +167,36 @@ export function validateShippingAddress(address: unknown): ValidatedShippingAddr
   const raw = address as Partial<UserAddress>;
 
   const fullName = typeof raw.fullName === 'string' ? raw.fullName.trim() : '';
-  const phoneNumber = typeof raw.phoneNumber === 'string' ? raw.phoneNumber.trim() : '';
+  const phoneNumber = normalizeIndianMobileNumber(raw.phoneNumber);
+  const alternatePhone = typeof raw.alternatePhone === 'string' && raw.alternatePhone.trim()
+    ? normalizeIndianMobileNumber(raw.alternatePhone)
+    : undefined;
   const addressLine1 = typeof raw.addressLine1 === 'string' ? raw.addressLine1.trim() : '';
   const city = typeof raw.city === 'string' ? raw.city.trim() : '';
   const state = typeof raw.state === 'string' ? raw.state.trim() : '';
   const postalCode = typeof raw.postalCode === 'string' ? raw.postalCode.trim() : '';
-  const country = typeof raw.country === 'string' && raw.country.trim() ? raw.country.trim() : 'India';
+  const rawCountry = typeof raw.country === 'string' ? raw.country.trim() : '';
 
   if (!fullName) return { isValid: false, error: 'Full recipient name is required in shipping address.' };
-  if (!phoneNumber || phoneNumber.length < 5) return { isValid: false, error: 'Valid contact phone number is required in shipping address.' };
+  const launchCountry = getInitialLaunchCountry(rawCountry);
+  if (!launchCountry) return { isValid: false, error: 'Shipping to this country is not available for the initial launch.' };
+  if (!phoneNumber) return { isValid: false, error: 'Enter a valid Indian mobile number in shipping address.' };
+  if (typeof raw.alternatePhone === 'string' && raw.alternatePhone.trim() && !alternatePhone) {
+    return { isValid: false, error: 'Enter a valid Indian alternate mobile number or leave it blank.' };
+  }
   if (!addressLine1) return { isValid: false, error: 'Address line 1 is required in shipping address.' };
   if (!city) return { isValid: false, error: 'City is required in shipping address.' };
   if (!state) return { isValid: false, error: 'State is required in shipping address.' };
-  if (!postalCode) return { isValid: false, error: 'Postal code is required in shipping address.' };
+  if (!postalCode) return { isValid: false, error: 'Indian PIN code is required in shipping address.' };
+  if (!isIndianPinCode(postalCode)) return { isValid: false, error: 'Enter a valid 6-digit Indian PIN code.' };
 
   const cleanAddress: UserAddress = {
     id: typeof raw.id === 'string' && raw.id ? raw.id : `addr_${Date.now()}`,
     userId: typeof raw.userId === 'string' ? raw.userId : '',
     fullName,
     phoneNumber,
-    ...(typeof raw.alternatePhone === 'string' && raw.alternatePhone.trim()
-      ? { alternatePhone: raw.alternatePhone.trim() }
+    ...(alternatePhone
+      ? { alternatePhone }
       : {}),
     ...(typeof raw.company === 'string' && raw.company.trim()
       ? { company: raw.company.trim() }
@@ -201,7 +214,7 @@ export function validateShippingAddress(address: unknown): ValidatedShippingAddr
     city,
     state,
     postalCode,
-    country,
+    country: launchCountry.name,
     addressType: raw.addressType === 'work' || raw.addressType === 'other' ? raw.addressType : 'home',
     isDefault: Boolean(raw.isDefault),
     ...(raw.coordinates && typeof raw.coordinates.lat === 'number' && typeof raw.coordinates.lng === 'number'
@@ -224,6 +237,25 @@ export function validatePurchasableProduct(
 ): PurchasableProductValidationResult {
   if (!productData) {
     return { isValid: false, error: 'Product is no longer available in the catalogue.' };
+  }
+
+  const profileSnapshot = productData.packagingProfileSnapshot;
+  if (profileSnapshot !== undefined && !isValidPackagingProfileSnapshot(profileSnapshot)) {
+    return { isValid: false, error: 'Product packaging profile snapshot is invalid.' };
+  }
+  const profileDimensions = isValidPackagingProfileSnapshot(profileSnapshot)
+    ? {
+        weightKg: profileSnapshot.estimatedGrossWeightKg,
+        lengthCm: profileSnapshot.lengthCm,
+        widthCm: profileSnapshot.widthCm,
+        heightCm: profileSnapshot.heightCm,
+      }
+    : productData.packageDimensions;
+  const packageDimensions = profileDimensions === undefined
+    ? undefined
+    : ProductPackageDimensionsSchema.safeParse(profileDimensions);
+  if (packageDimensions && !packageDimensions.success) {
+    return { isValid: false, error: 'Product package information needs correction before this order can be placed.' };
   }
 
   // 1. Product must be in 'active' status to be purchasable
@@ -350,6 +382,8 @@ export function validatePurchasableProduct(
     unitPrice: authoritativePrice,
     quantity,
     totalPrice: authoritativePrice * quantity,
+    ...(packageDimensions?.success ? { packageDimensions: { ...packageDimensions.data } } : {}),
+    ...(isValidPackagingProfileSnapshot(profileSnapshot) ? { packagingProfileSnapshot: { ...profileSnapshot } } : {}),
     sellerId,
     sellerStoreName,
     fulfillmentStatus: 'pending',
@@ -363,9 +397,12 @@ export function validatePurchasableProduct(
  */
 export function calculateAuthoritativePricing(
   subtotal: number,
-  coupon?: CouponRule | null
+  coupon?: CouponRule | null,
+  shippingFee = 0,
 ): { pricing: OrderPricing; appliedCoupon?: { code: string; discountValue: number } } {
   const subtotalPaise = rupeesToPaise(subtotal);
+  const shippingFeePaise = rupeesToPaise(shippingFee);
+  if (shippingFeePaise < 0) throw new Error('Shipping fee cannot be negative.');
   const normalizedSubtotal = paiseToRupees(subtotalPaise);
   let discountAmount = 0;
   let appliedCoupon: { code: string; discountValue: number } | undefined = undefined;
@@ -402,13 +439,12 @@ export function calculateAuthoritativePricing(
   const discountAmountPaise = Math.min(subtotalPaise, rupeesToPaise(discountAmount));
   const discountedItemsPaise = Math.max(0, subtotalPaise - discountAmountPaise);
   const gstPaise = calculateIncludedGstPaise(discountedItemsPaise);
-  const shippingFeePaise = 0; // Complimentary white-glove courier shipping
   const totalAmountPaise = discountedItemsPaise + shippingFeePaise;
   const pricingSubtotal = paiseToRupees(subtotalPaise);
   discountAmount = paiseToRupees(discountAmountPaise);
   if (appliedCoupon) appliedCoupon.discountValue = discountAmount;
   const payableItemsTotal = paiseToRupees(discountedItemsPaise);
-  const shippingFee = paiseToRupees(shippingFeePaise);
+  const shippingAmount = paiseToRupees(shippingFeePaise);
   const taxAmount = paiseToRupees(gstPaise);
   const preTaxAmount = paiseToRupees(discountedItemsPaise - gstPaise);
   const totalAmount = paiseToRupees(totalAmountPaise);
@@ -417,7 +453,7 @@ export function calculateAuthoritativePricing(
     pricing: {
       subtotal: pricingSubtotal,
       discountAmount,
-      shippingFee,
+      shippingFee: shippingAmount,
       taxAmount,
       totalAmount,
       payableItemsTotal,

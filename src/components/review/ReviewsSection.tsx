@@ -18,7 +18,7 @@ interface ReviewsSectionProps {
  * Full reviews section: aggregate rating bar, live review list from Firestore,
  * and a write-a-review form for authenticated users.
  */
-export function ReviewsSection({ productId, initialRating = 5, initialCount = 0 }: ReviewsSectionProps) {
+export function ReviewsSection({ productId, initialRating = 0, initialCount = 0 }: ReviewsSectionProps) {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [isFetched, setIsFetched] = useState(false);
 
@@ -63,18 +63,20 @@ export function ReviewsSection({ productId, initialRating = 5, initialCount = 0 
           </h2>
         </div>
 
-        {/* Aggregate rating summary */}
-        <div className="flex items-center gap-3">
-          <span className="font-serif text-4xl font-bold text-zinc-950">
-            {avgRating.toFixed(1)}
-          </span>
-          <div>
-            <ReviewStars rating={avgRating} size="w-4 h-4" />
-            <p className="text-[11px] text-zinc-500 mt-0.5">
-              {reviewCount} {reviewCount === 1 ? 'review' : 'reviews'}
-            </p>
+        {/* Show the aggregate only when published reviews actually exist. */}
+        {reviewCount > 0 && (
+          <div className="flex items-center gap-3">
+            <span className="font-serif text-4xl font-bold text-zinc-950">
+              {avgRating.toFixed(1)}
+            </span>
+            <div>
+              <ReviewStars rating={avgRating} size="w-4 h-4" />
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                {reviewCount} {reviewCount === 1 ? 'review' : 'reviews'}
+              </p>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">

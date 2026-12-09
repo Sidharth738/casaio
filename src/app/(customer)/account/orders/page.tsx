@@ -65,7 +65,7 @@ export default function CustomerOrdersPage() {
         <div>
           <h2 className="font-serif text-2xl font-bold text-zinc-950">Order History</h2>
           <p className="text-xs text-zinc-500 mt-1">
-            Review previous orders, track live milestone shipments, and view receipts.
+            Review order status, shipment updates, and receipts.
           </p>
         </div>
 
@@ -90,7 +90,7 @@ export default function CustomerOrdersPage() {
           <div>
             <h3 className="font-serif text-lg font-bold text-zinc-900">No Orders Placed Yet</h3>
             <p className="text-xs text-zinc-500 max-w-sm mx-auto mt-1">
-              When you purchase handcrafted furnishings or home decor from Casaio, your orders and tracking details will appear here.
+              Your Casaio orders and available shipment updates will appear here.
             </p>
           </div>
           <Link href="/products" className="inline-block pt-2">
@@ -208,7 +208,7 @@ export default function CustomerOrdersPage() {
                   href={`/account/orders/${order.id}`}
                   className="font-medium text-zinc-700 hover:text-zinc-950 underline underline-offset-2"
                 >
-                  Track Package & Timeline →
+                  View Order Status →
                 </Link>
               </div>
             </div>

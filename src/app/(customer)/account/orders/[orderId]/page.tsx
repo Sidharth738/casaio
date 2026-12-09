@@ -20,13 +20,51 @@ import { Badge } from '@/components/ui/Badge';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { getRefundDisplay } from '@/lib/orders/refund-display';
 import { isCustomerCancellationEligible } from '@/lib/orders/cancellation-eligibility';
+import { getTaxPresentation } from '@/lib/orders/tax-presentation';
+import { getCustomerShipmentDetails } from '@/lib/orders/customer-tracking';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
+import { ReturnRequestForm } from '@/components/returns/ReturnRequestForm';
+
+type CustomerCarrierShipment = {
+  id: string;
+  status: string;
+  statusSource?: 'manual_admin' | 'shiprocket';
+  courierName?: string;
+  awbNumber?: string;
+  trackingUrl?: string;
+  bookedAt?: string;
+  dispatchAt?: string;
+  carrierConfirmedDeliveredAt?: string;
+  itemCount: number;
+  parcelCount: number;
+  parcels: Array<{ id: string; title: string; unitNumber: number; status: string }>;
+  contents?: Array<{ title: string; quantity: number }>;
+  trackingTimeline: Array<{ receivedAt: string; currentStatus: string; shipmentStatus: string; scans: Array<{ date?: string; status?: string; activity?: string; location?: string }> }>;
+};
+
+type ManualRefundStatus = {
+  status: 'approval_recorded' | 'manual_submission_recorded' | 'provider_processed_verified' | 'reconciliation_required';
+  amountPaise: number | null;
+  currency: string | null;
+  updatedAt: string | null;
+  reconciliationRequired: boolean;
+};
+
+function manualRefundMessage(refund: ManualRefundStatus) {
+  if (refund.status === 'approval_recorded') return 'A refund has been approved. It has not yet been submitted to the payment provider.';
+  if (refund.status === 'manual_submission_recorded') return 'Casaio recorded a manual refund submission. Provider confirmation is still pending; this is not confirmation that the refund was processed.';
+  if (refund.status === 'provider_processed_verified' && refund.reconciliationRequired) return 'A signed Razorpay event reports that a refund was processed, but conflicting evidence requires further review. The financial record is not reconciled; please contact support.';
+  if (refund.status === 'provider_processed_verified') return 'A matching Razorpay webhook confirms that a refund was processed. Casaio is still reconciling the financial record; this does not mean the full order was refunded.';
+  return 'Refund activity needs reconciliation. Please do not request another payment or refund; contact support if you need help.';
+}
 
 export default function OrderDetailPage() {
   const params = useParams();
   const orderId = params?.orderId as string;
 
   const [order, setOrder] = useState<Order | null>(null);
+  const [carrierShipments, setCarrierShipments] = useState<CustomerCarrierShipment[]>([]);
+  const [manualRefundStatuses, setManualRefundStatuses] = useState<ManualRefundStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
   const [cancellationMessage, setCancellationMessage] = useState<string | null>(null);
@@ -42,6 +80,16 @@ export default function OrderDetailPage() {
         setLoading(true);
         const data = await getOrderById(orderId);
         setOrder(data);
+        const refundResponse = await fetch(`/api/orders/${encodeURIComponent(orderId)}/manual-refund-status`, { cache: 'no-store' });
+        if (refundResponse.ok) {
+          const refundData = await refundResponse.json();
+          setManualRefundStatuses(Array.isArray(refundData.refunds) ? refundData.refunds : []);
+        }
+        const response = await fetch(`/api/orders/${encodeURIComponent(orderId)}/shipments`, { cache: 'no-store' });
+        if (response.ok) {
+          const result = await response.json();
+          setCarrierShipments(Array.isArray(result.shipments) ? result.shipments : []);
+        }
       } catch {
         // Fallback
       } finally {
@@ -111,6 +159,8 @@ export default function OrderDetailPage() {
     );
   }
 
+  const taxPresentation = getTaxPresentation(order.shippingAddress.country, order.pricing.taxRate);
+
   return (
     <div className="space-y-6">
       {/* Top Navigation */}
@@ -146,6 +196,11 @@ export default function OrderDetailPage() {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-orange-100 bg-orange-50/60 px-4 py-3">
+        <p className="text-sm text-zinc-700">Need help with an item? Return requests are reviewed by Casaio.</p>
+        <Link href="/account/returns" className="min-h-10 inline-flex items-center text-sm font-semibold text-orange-800 underline">View Return History</Link>
+      </div>
+
       {cancellationError && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {cancellationError}
@@ -161,7 +216,7 @@ export default function OrderDetailPage() {
           {cancellationMessage}
         </div>
       )}
-      {order.cancellationStatus === 'processing' && (
+      {order.cancellationStatus === 'processing' && !manualRefundStatuses.some((status) => status.status === 'provider_processed_verified') && (
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           {order.payment.reconciliationRequired
             ? 'Cancellation and refund status require review. Do not request another payment or refund.'
@@ -177,11 +232,18 @@ export default function OrderDetailPage() {
             : 'No payment refund was needed for this cash-on-delivery order.'}
         </div>
       )}
-      {order.payment.status === 'refund_failed' && order.cancellationStatus !== 'completed' && (
+      {order.payment.status === 'refund_failed' && order.cancellationStatus !== 'completed' &&
+        !manualRefundStatuses.some((status) => status.status === 'provider_processed_verified') && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
           The refund was not completed and the order remains active. Please contact support.
         </div>
       )}
+      {manualRefundStatuses.map((status) => (
+        <div key={`${status.status}:${status.updatedAt || ''}`} role="status" className={`rounded-lg border px-4 py-3 text-sm ${status.status === 'provider_processed_verified' ? 'border-sky-200 bg-sky-50 text-sky-950' : status.status === 'reconciliation_required' ? 'border-amber-200 bg-amber-50 text-amber-950' : 'border-zinc-200 bg-zinc-50 text-zinc-800'}`}>
+          <p>{manualRefundMessage(status)}</p>
+          {status.amountPaise !== null && <p className="mt-1 text-xs">Requested refund amount: {formatCurrency(status.amountPaise / 100)}</p>}
+        </div>
+      ))}
       {canCancel && (
         <div className="flex justify-end">
           <Button
@@ -202,7 +264,7 @@ export default function OrderDetailPage() {
       <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/50 p-6 space-y-4">
         <h3 className="font-serif font-bold text-sm text-zinc-900 flex items-center gap-2">
           <Truck className="w-4 h-4 text-zinc-700" />
-          <span>Fulfillment & Milestone Timeline</span>
+          <span>Fulfillment & Order Updates</span>
         </h3>
 
         <div className="relative pl-6 space-y-6 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-zinc-200">
@@ -224,7 +286,7 @@ export default function OrderDetailPage() {
               <div className="absolute -left-6 top-0.5 w-3 h-3 rounded-full bg-zinc-950 ring-4 ring-white" />
               <p className="text-xs font-bold text-zinc-900">Order Confirmed</p>
               <p className="text-xs text-zinc-600 mt-0.5">
-                Order has been received and is being prepared for shipment.
+                Order received. Shipping arrangements and delivery estimates depend on your destination and shipping service.
               </p>
               <p className="text-[10px] text-zinc-400 font-mono mt-1">
                 {formatDate(order.createdAt)}
@@ -235,13 +297,35 @@ export default function OrderDetailPage() {
       </div>
 
       {/* Ordered Items Grid */}
+      <section className="rounded-xl border border-zinc-200/80 bg-white p-6 space-y-3" aria-label="Carrier shipments">
+          <h3 className="font-serif font-bold text-base text-zinc-950">Shipment tracking</h3>
+          {carrierShipments.length === 0
+            ? <p role="status" className="text-sm text-zinc-600">Shipping details have not been recorded yet. They will appear here when Casaio records the shipment.</p>
+            : carrierShipments.map((shipment) => (
+            <div key={shipment.id} className="border-t border-zinc-100 pt-3 text-sm text-zinc-700">
+              <p className="font-medium capitalize">{shipment.status.replace(/_/g, ' ')} · {shipment.itemCount} item(s)</p>
+              {shipment.statusSource === 'manual_admin' && <p className="text-xs text-zinc-500">Shipping status and dates recorded by Casaio from its shipping records; carrier confirmation may not be available.</p>}
+              {shipment.courierName && <p>Courier: {shipment.courierName}</p>}
+              {shipment.awbNumber && <p>Shipment master AWB: {shipment.awbNumber}</p>}
+              {shipment.bookedAt && <p>Booking date recorded: {formatDate(shipment.bookedAt)}</p>}
+              {shipment.dispatchAt && <p>{shipment.statusSource === 'manual_admin' ? 'Dispatch date recorded' : 'Dispatched'}: {formatDate(shipment.dispatchAt)}</p>}
+              {shipment.carrierConfirmedDeliveredAt && <p>Carrier reported delivered: {formatDate(shipment.carrierConfirmedDeliveredAt)}</p>}
+              {shipment.trackingUrl && <a href={shipment.trackingUrl} target="_blank" rel="noreferrer" className="text-orange-700 underline">Track shipment</a>}
+              {shipment.parcels?.length > 0 && <ul className="mt-2 list-disc pl-5">{shipment.parcels.map((parcel) => <li key={parcel.id}>{parcel.title} · unit {parcel.unitNumber} · {parcel.status === 'measured' ? 'Packed and measured' : 'Preparing package'}</li>)}</ul>}
+              {shipment.contents?.map((item, index) => <p key={`${item.title}-${index}`} className="mt-2">{item.title} · quantity {item.quantity}</p>)}
+              {shipment.trackingTimeline?.length > 0 && <div className="mt-3"><p className="font-medium">Carrier updates</p>{shipment.trackingTimeline.map((event, index) => <div key={`${event.receivedAt}-${index}`} className="mt-1 text-xs"><p>{formatDate(event.receivedAt)} · {event.shipmentStatus || event.currentStatus}</p>{event.scans.map((scan, scanIndex) => <p key={scanIndex} className="pl-3 text-zinc-500">{scan.activity || scan.status}{scan.location ? ` · ${scan.location}` : ''}</p>)}</div>)}</div>}
+            </div>
+          ))}
+      </section>
       <div className="rounded-xl border border-zinc-200/80 bg-white p-6 space-y-4">
         <h3 className="font-serif font-bold text-base text-zinc-950 pb-3 border-b border-zinc-100">
-          Items in this Shipment ({order.items.length})
+          Order Items ({order.items.length})
         </h3>
 
         <div className="divide-y divide-zinc-100">
-          {order.items.map((item, idx) => (
+          {order.items.map((item, idx) => {
+            const shipment = getCustomerShipmentDetails(item);
+            return (
             <div key={idx} className="py-4 first:pt-0 last:pb-0 flex items-center justify-between gap-4">
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="relative w-16 h-16 rounded-lg bg-zinc-100 overflow-hidden shrink-0 border border-zinc-200">
@@ -271,11 +355,23 @@ export default function OrderDetailPage() {
                   {formatCurrency(item.totalPrice)}
                 </span>
                 <span className="block text-[10px] text-zinc-400 uppercase mt-0.5">
-                  {item.fulfillmentStatus}
+                  Supplier status: {item.fulfillmentStatus}
                 </span>
+                {shipment && (
+                  <div className="mt-2 space-y-0.5 text-[10px] text-zinc-500">
+                    <p>Supplier-reported shipment details</p>
+                    {shipment.carrier && <p>Courier: {shipment.carrier}</p>}
+                    {shipment.trackingNumber && <p>Tracking: {shipment.trackingNumber}</p>}
+                    {shipment.dispatchedAt && <p>Dispatched: {formatDate(shipment.dispatchedAt)}</p>}
+                    {shipment.deliveredAt && <p>Delivered: {formatDate(shipment.deliveredAt)}</p>}
+                    {shipment.trackingUrl && <a href={shipment.trackingUrl} target="_blank" rel="noreferrer" className="text-orange-700 underline">Track shipment</a>}
+                  </div>
+                )}
+                <ReturnRequestForm orderId={order.id} itemId={item.itemId} title={item.title} quantity={item.quantity} />
               </div>
             </div>
-          ))}
+          );
+          })}
         </div>
       </div>
 
@@ -357,7 +453,7 @@ export default function OrderDetailPage() {
 
           <div className="space-y-2 text-xs">
             <div className="flex justify-between text-zinc-600">
-              <span>Items Subtotal (GST-inclusive)</span>
+              <span>{taxPresentation.itemsSubtotalLabel}</span>
               <span className="font-mono font-medium text-zinc-900">
                 {formatCurrency(order.pricing.subtotal)}
               </span>
@@ -371,15 +467,15 @@ export default function OrderDetailPage() {
             )}
 
             <div className="flex justify-between text-zinc-600">
-              <span>Insured Courier Shipping</span>
+              <span>Shipping charge</span>
               <span className="text-emerald-700 font-bold uppercase text-[11px]">
-                Complimentary
+                {order.pricing.shippingFee > 0 ? formatCurrency(order.pricing.shippingFee) : 'Complimentary'}
               </span>
             </div>
 
             {typeof order.pricing.taxRate === 'number' && typeof order.pricing.taxAmount === 'number' && (
               <div className="flex justify-between text-zinc-400 text-[11px]">
-                <span>Includes GST ({Math.round(order.pricing.taxRate * 100)}%)</span>
+                <span>{taxPresentation.taxLabel}</span>
                 <span className="font-mono">{formatCurrency(order.pricing.taxAmount)}</span>
               </div>
             )}

@@ -26,6 +26,7 @@ type RefundRow = {
 };
 
 type RefundCase = {
+  financeActionAuthorized?: boolean;
   case: {
     orderId: string;
     orderNumber?: string;
@@ -175,7 +176,7 @@ export default function AdminRefundsPage() {
     ? selectedAttemptId
     : currentDetails?.case.attempts[0]?.id || null;
   const selectedAttempt = currentDetails?.case.attempts.find((attempt) => attempt.id === activeAttemptId);
-  const canReconcile = Boolean(selectedAttempt && (currentDetails?.case.payment.reconciliationRequired ||
+  const canReconcile = Boolean(currentDetails?.financeActionAuthorized && selectedAttempt && (currentDetails.case.payment.reconciliationRequired ||
     ['not_submitted', 'submission_unknown', 'provider_identified', 'failed'].includes(selectedAttempt.state)));
 
   return (
@@ -255,7 +256,7 @@ export default function AdminRefundsPage() {
                     </button>}
                   </div>}
           </section>
-          <div className="flex items-start gap-2 rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600"><ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500" /><p>Only a server-authorized admin can load or reconcile these records. Payment references are masked; customer details and provider credentials are not displayed.</p></div>
+          <div className="flex items-start gap-2 rounded-xl border border-zinc-200 bg-zinc-50 p-4 text-xs text-zinc-600"><ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500" /><p>Admins may inspect these records. Only the configured sole finance approver can reconcile a financial state. Payment references are masked; customer details and provider credentials are not displayed.</p></div>
         </div>
       </section>
 

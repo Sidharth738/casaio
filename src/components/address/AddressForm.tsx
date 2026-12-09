@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Home, Briefcase, MapPin, Check } from 'lucide-react';
 import { AddressAutocomplete } from './AddressAutocomplete';
-import { DEFAULT_REGION_CODE, REGIONS, getRegion } from '@/lib/currency';
+import { INITIAL_LAUNCH_COUNTRIES, REGIONS, getRegion, getInitialLaunchCountry } from '@/lib/currency';
+import { isIndianPinCode, normalizeIndianMobileNumber } from '@/lib/address/india-validation';
 
 interface AddressFormProps {
   initialData?: UserAddress | null;
@@ -21,12 +22,10 @@ export const AddressForm: React.FC<AddressFormProps> = ({
   onCancel,
   isLoading = false,
 }) => {
-  const initialRegion = REGIONS.find((region) => region.name === initialData?.country) || getRegion(DEFAULT_REGION_CODE);
   const initialPhone = initialData?.phoneNumber || '';
-  const initialLocalPhone = initialPhone.startsWith(initialRegion.callingCode)
-    ? initialPhone.slice(initialRegion.callingCode.length).trim()
-    : initialPhone;
-  const [phoneCountryCode, setPhoneCountryCode] = useState(initialRegion.callingCode);
+  const isExistingIndiaAddress = getInitialLaunchCountry(initialData?.country || '')?.code === 'IN';
+  const normalizedInitialPhone = isExistingIndiaAddress ? normalizeIndianMobileNumber(initialPhone) : null;
+  const initialLocalPhone = normalizedInitialPhone ? normalizedInitialPhone.slice(getRegion('IN').callingCode.length) : initialPhone;
   const [formData, setFormData] = useState({
     fullName: initialData?.fullName || '',
     phoneNumber: initialLocalPhone,
@@ -39,7 +38,7 @@ export const AddressForm: React.FC<AddressFormProps> = ({
     city: initialData?.city || '',
     state: initialData?.state || '',
     postalCode: initialData?.postalCode || '',
-    country: initialData?.country || 'India',
+    country: initialData?.country || getRegion('IN').name,
     addressType: initialData?.addressType || ('home' as 'home' | 'work' | 'other'),
     isDefault: initialData?.isDefault ?? false,
     coordinates: initialData?.coordinates,
@@ -50,18 +49,19 @@ export const AddressForm: React.FC<AddressFormProps> = ({
   const validate = () => {
     const newErrors: Record<string, string> = {};
     if (!formData.fullName.trim()) newErrors.fullName = 'Full name is required';
-    if (!formData.phoneNumber.trim()) {
-      newErrors.phoneNumber = 'Phone number is required';
-    } else if (!/^\+?[0-9\s()-]{7,20}$/.test(formData.phoneNumber.trim())) {
-      newErrors.phoneNumber = 'Enter a valid phone number';
+    if (!normalizeIndianMobileNumber(formData.phoneNumber)) {
+      newErrors.phoneNumber = 'Enter a valid Indian mobile number (10 digits beginning 6–9).';
+    }
+    if (formData.alternatePhone.trim() && !normalizeIndianMobileNumber(formData.alternatePhone)) {
+      newErrors.alternatePhone = 'Enter a valid Indian mobile number or leave this field blank.';
     }
     if (!formData.addressLine1.trim()) newErrors.addressLine1 = 'House/flat and street are required';
     if (!formData.city.trim()) newErrors.city = 'City is required';
     if (!formData.state.trim()) newErrors.state = 'State is required';
     if (!formData.postalCode.trim()) {
       newErrors.postalCode = 'Postal code is required';
-    } else if (!/^[a-zA-Z0-9\s-]{3,12}$/.test(formData.postalCode.trim())) {
-      newErrors.postalCode = 'Enter a valid postal or ZIP code';
+    } else if (!isIndianPinCode(formData.postalCode)) {
+      newErrors.postalCode = 'Enter a valid 6-digit Indian PIN code';
     }
 
     setErrors(newErrors);
@@ -73,9 +73,10 @@ export const AddressForm: React.FC<AddressFormProps> = ({
     if (!validate()) return;
     await onSubmit({
       ...formData,
-      phoneNumber: formData.phoneNumber.trim().startsWith('+')
-        ? formData.phoneNumber.trim()
-        : `${phoneCountryCode} ${formData.phoneNumber.trim()}`,
+      phoneNumber: normalizeIndianMobileNumber(formData.phoneNumber)!,
+      ...(formData.alternatePhone.trim()
+        ? { alternatePhone: normalizeIndianMobileNumber(formData.alternatePhone)! }
+        : { alternatePhone: '' }),
     });
   };
 
@@ -121,21 +122,12 @@ export const AddressForm: React.FC<AddressFormProps> = ({
         <div>
           <label className="mb-1.5 block text-xs font-medium text-zinc-700">Phone Number *</label>
           <div className="flex gap-2">
-            <select
-              aria-label="Phone country code"
-              value={phoneCountryCode}
-              onChange={(e) => setPhoneCountryCode(e.target.value)}
-              className="h-10 w-24 shrink-0 rounded-md border border-zinc-300 bg-white px-2 text-sm text-zinc-900 outline-none focus:border-orange-600 focus:ring-1 focus:ring-orange-600"
-            >
-              {REGIONS.map((region) => (
-                <option key={`${region.code}-${region.callingCode}`} value={region.callingCode}>
-                  {region.code} {region.callingCode}
-                </option>
-              ))}
-            </select>
+            <span aria-label="India calling code" className="flex h-10 w-16 shrink-0 items-center justify-center rounded-md border border-zinc-300 bg-zinc-50 px-2 text-sm text-zinc-700">
+              +91
+            </span>
             <Input
               aria-label="Phone number"
-              placeholder="555 123 4567"
+              placeholder="98765 43210"
               value={formData.phoneNumber}
               onChange={(e) => setFormData({ ...formData, phoneNumber: e.target.value })}
               error={errors.phoneNumber}
@@ -158,6 +150,7 @@ export const AddressForm: React.FC<AddressFormProps> = ({
           placeholder="e.g. +91 9811223344"
           value={formData.alternatePhone}
           onChange={(e) => setFormData({ ...formData, alternatePhone: e.target.value })}
+          error={errors.alternatePhone}
         />
         <Input
           label="Landmark (Optional)"
@@ -192,14 +185,18 @@ export const AddressForm: React.FC<AddressFormProps> = ({
           value={formData.country}
           onChange={(e) => {
             const nextCountry = e.target.value;
-            const nextRegion = REGIONS.find((region) => region.name === nextCountry);
             setFormData({ ...formData, country: nextCountry });
-            if (nextRegion) setPhoneCountryCode(nextRegion.callingCode);
           }}
           className="h-10 w-full rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-900 outline-none transition-colors focus:border-orange-600 focus:ring-1 focus:ring-orange-600"
           required
         >
-          {REGIONS.map((region) => (
+          {!getInitialLaunchCountry(formData.country) && formData.country && (
+            <option value={formData.country} disabled>
+              {formData.country} (unavailable for initial launch)
+            </option>
+          )}
+          <option value="" disabled>Select a launch country</option>
+          {INITIAL_LAUNCH_COUNTRIES.map((region) => (
             <option key={region.code} value={region.name}>
               {region.name} ({region.currency})
             </option>

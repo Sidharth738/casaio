@@ -13,6 +13,9 @@ import {
   Loader2,
   ChevronRight,
   Filter,
+  Truck,
+  CreditCard,
+  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import type { AppNotification, NotificationType } from '@/types';
@@ -104,6 +107,13 @@ export default function AccountNotificationsPage() {
     switch (type) {
       case 'order':
         return <Package className="w-4 h-4 text-orange-600" />;
+      case 'fulfillment':
+        return <Truck className="w-4 h-4 text-blue-600" />;
+      case 'payment':
+        return <CreditCard className="w-4 h-4 text-emerald-600" />;
+      case 'return':
+      case 'refund':
+        return <RotateCcw className="w-4 h-4 text-violet-600" />;
       case 'seller_application':
         return <Store className="w-4 h-4 text-blue-600" />;
       case 'stock_alert':
@@ -145,7 +155,7 @@ export default function AccountNotificationsPage() {
           <Filter className="w-3.5 h-3.5" />
           Filter:
         </span>
-        {(['all', 'order', 'seller_application', 'system'] as const).map((t) => (
+        {(['all', 'order', 'payment', 'fulfillment', 'return', 'refund', 'seller_application', 'system'] as const).map((t) => (
           <button
             key={t}
             type="button"

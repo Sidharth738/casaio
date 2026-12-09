@@ -2,11 +2,18 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
-import type { DocumentReference, DocumentSnapshot, Firestore } from 'firebase-admin/firestore';
+import type { DocumentReference, DocumentSnapshot, Firestore, QuerySnapshot } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebase/admin';
 import { getActivePaymentAttemptRef, getCheckoutCoordinationRef } from '@/lib/payment/attempts';
 import { buildCancellationInventoryUpdates } from '@/lib/orders/cancellation-inventory';
+import { isBeforeSupplierWorkForCancellation } from '@/lib/orders/fulfillment-validation';
+import { anyShipmentCarrierConfirmedDelivered } from '@/lib/shipments/carrier-delivery';
 import { rupeesToPaise } from '@/lib/orders/money';
+import {
+  getRazorpayWebhookInboxRef,
+  isCurrentRazorpayWebhookClaim,
+  type RazorpayWebhookInboxClaim,
+} from '@/lib/payment/razorpay-webhook-inbox';
 import type { OrderItem, RefundAttempt, RefundAttemptState, RefundProviderStatus } from '@/types/order';
 
 /** Fields returned by Razorpay, after the caller has verified the API response or webhook signature. */
@@ -30,6 +37,8 @@ export type RefundOperatorAudit = {
   diagnosticCategory?: string;
   providerStatus?: string;
 };
+
+export type CancellationActor = { uid: string; role: 'customer' | 'admin'; reason?: string };
 
 const CANCELLABLE_STATUSES = new Set(['pending', 'confirmed']);
 const ALLOWED_NEXT_STATES: Record<RefundAttemptState, readonly RefundAttemptState[]> = {
@@ -176,6 +185,7 @@ export async function reserveCancellationRefundAttempt(
   orderId: string,
   customerId: string,
   db: RefundDatabase = adminDb,
+  actor?: CancellationActor,
 ) {
   if (!orderId || !customerId) return { kind: 'invalid_request' as const };
   const orderRef = db.collection('orders').doc(orderId);
@@ -208,9 +218,15 @@ export async function reserveCancellationRefundAttempt(
 
     if (!CANCELLABLE_STATUSES.has(String(order.orderStatus)) ||
         !Array.isArray(order.items) || order.items.length === 0 ||
-        (order.items as OrderItem[]).some((item) => item.fulfillmentStatus !== 'pending') ||
+         (order.items as OrderItem[]).some((item) => !isBeforeSupplierWorkForCancellation(item.fulfillmentStatus)) ||
         payment?.method !== 'razorpay' || payment.status !== 'captured' ||
         !isNonEmptyString(payment.razorpayPaymentId) || payment.reconciliationRequired === true) {
+      return { kind: 'ineligible' as const };
+    }
+    const shipmentSnapshot = await transaction.get(
+      db.collection('shipments').where('orderId', '==', orderId),
+    );
+    if (anyShipmentCarrierConfirmedDelivered(shipmentSnapshot.docs.map((doc: { data: () => unknown }) => doc.data()))) {
       return { kind: 'ineligible' as const };
     }
     const amount = getExpectedAmount(order);
@@ -235,7 +251,12 @@ export async function reserveCancellationRefundAttempt(
     transaction.create(newAttemptRef, attempt);
     transaction.update(orderRef, {
       cancellationStatus: 'processing',
-      cancellationReason: 'Cancelled by customer',
+      cancellationReason: actor?.reason || 'Cancelled by customer',
+      cancellationActor: {
+        uid: actor?.uid || customerId,
+        role: actor?.role || 'customer',
+        recordedAt: now,
+      },
       'payment.activeRefundAttemptId': attempt.id,
       updatedAt: now,
     });
@@ -281,16 +302,25 @@ export async function transitionRefundAttempt(
   evidence?: VerifiedRefundEvidence,
   db: RefundDatabase = adminDb,
   operatorAudit?: RefundOperatorAudit,
+  webhookClaim?: RazorpayWebhookInboxClaim,
 ) {
   const orderRef = db.collection('orders').doc(orderId);
   const attemptRef = getRefundAttemptRef(db, orderId, attemptId);
   const auditRef = operatorAudit
     ? getRefundReconciliationAuditRef(db, orderId, operatorAudit.actorUid, operatorAudit.actionId)
     : null;
+  const webhookEventRef = webhookClaim ? getRazorpayWebhookInboxRef(db, webhookClaim.eventKey) : null;
   return db.runTransaction(async (transaction) => {
-    const reads = [transaction.get(orderRef), transaction.get(attemptRef)];
-    if (auditRef) reads.push(transaction.get(auditRef));
-    const [orderSnapshot, attemptSnapshot, auditSnapshot] = await Promise.all(reads);
+    const [orderSnapshot, attemptSnapshot, auditSnapshot, webhookSnapshot] = await Promise.all([
+      transaction.get(orderRef),
+      transaction.get(attemptRef),
+      auditRef ? transaction.get(auditRef) : Promise.resolve(undefined),
+      webhookEventRef ? transaction.get(webhookEventRef) : Promise.resolve(undefined),
+    ]);
+    if (webhookClaim && (!webhookSnapshot?.exists ||
+        !isCurrentRazorpayWebhookClaim(webhookSnapshot.data(), webhookClaim))) {
+      return { kind: 'stale_webhook_claim' as const };
+    }
     if (auditSnapshot?.exists) return { kind: 'duplicate_action' as const };
     if (!orderSnapshot.exists || !attemptSnapshot.exists) return { kind: 'not_found' as const };
     const order = orderSnapshot.data() as Record<string, unknown> | undefined;
@@ -309,7 +339,7 @@ export async function transitionRefundAttempt(
       return { kind: 'invalid_evidence' as const };
     }
     if (attempt.state === nextState) {
-      if (nextState === 'submission_unknown' && !evidence) return { kind: 'already_applied' as const, attempt };
+      if (nextState === 'submission_unknown' && !evidence) return { kind: 'already_applied' as const, attempt, reviewRequired: Boolean(payment.reconciliationRequired) };
       if (evidence && isValidEvidence(attempt, evidence) && attempt.providerRefundId === evidence.refundId &&
           attempt.providerStatus === evidence.status) {
         if (operatorAudit && nextState !== 'submission_unknown') {
@@ -321,7 +351,7 @@ export async function transitionRefundAttempt(
           });
         }
         writeOperatorAudit();
-        return { kind: 'already_applied' as const, attempt };
+        return { kind: 'already_applied' as const, attempt, reviewRequired: Boolean(payment.reconciliationRequired) };
       }
       return { kind: 'conflict' as const };
     }
@@ -361,6 +391,7 @@ export async function transitionRefundAttempt(
     let productSnapshots: DocumentSnapshot[] = [];
     let activeAttemptSnapshot: DocumentSnapshot | undefined;
     let checkoutCoordinationSnapshot: DocumentSnapshot | undefined;
+    let shipmentSnapshot: QuerySnapshot | undefined;
     if (nextState === 'succeeded') {
       if (order.cancellationStatus !== 'processing' || !Array.isArray(order.items)) {
         return { kind: 'conflict' as const };
@@ -368,6 +399,7 @@ export async function transitionRefundAttempt(
       const items = order.items as OrderItem[];
       productRefs = Array.from(new Set(items.map((item) => item.productId)))
         .map((productId) => db.collection('products').doc(productId));
+      shipmentSnapshot = await transaction.get(db.collection('shipments').where('orderId', '==', orderId));
       const reads = await Promise.all([
         ...productRefs.map((ref) => transaction.get(ref)),
         transaction.get(getActivePaymentAttemptRef(attempt.customerId)),
@@ -420,13 +452,14 @@ export async function transitionRefundAttempt(
     }
 
     if (!inventory || !Array.isArray(order.items)) return { kind: 'inconsistent' as const };
-    if (!inventory.ok || order.items.some((item: OrderItem) => item.fulfillmentStatus !== 'pending')) {
+    const carrierDelivered = anyShipmentCarrierConfirmedDelivered(shipmentSnapshot?.docs.map((doc) => doc.data()));
+    if (!inventory.ok || order.items.some((item: OrderItem) => !isBeforeSupplierWorkForCancellation(item.fulfillmentStatus)) || carrierDelivered) {
       transaction.update(orderRef, {
         'payment.status': 'refunded',
         'payment.razorpayRefundId': evidence.refundId,
         'payment.reconciliationRequired': true,
         'payment.reconciliationStatus': 'open',
-        'payment.reconciliationReason': 'cancellation_inventory_restore_failed',
+        'payment.reconciliationReason': carrierDelivered ? 'carrier_delivery_before_refund_completion' : 'cancellation_inventory_restore_failed',
         cancellationStatus: 'failed',
         updatedAt: now,
       });

@@ -11,6 +11,11 @@ export interface UserProfile {
   role: UserRole;
   status: UserStatus;
   defaultShippingAddressId?: string;
+  /** Server-maintained mirror used by Firebase Storage Security Rules. */
+  policyAcceptance?: {
+    termsVersion: string;
+    privacyVersion: string;
+  };
   createdAt: string; // ISO string representation for serializable client state
   updatedAt: string;
 }

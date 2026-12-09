@@ -22,6 +22,7 @@ import {
 import { db } from './client';
 import type { Product, Category, ProductFilterParams } from '@/types';
 import type { SellerOrder } from '@/lib/orders/seller-projection';
+import { isPackagingProfileId } from '@/lib/products/packaging-profiles';
 
 // ─── Generic helpers ──────────────────────────────────────────────────────────
 
@@ -140,12 +141,25 @@ export async function getProductById(id: string): Promise<Product | null> {
   const product = { id: snap.id, ...snap.data() } as Product;
   try {
     const privateSnap = await getDoc(doc(db, 'productPrivate', id));
-    const costPerItem = privateSnap.data()?.costPerItem ?? product.costPerItem;
-    return costPerItem === undefined ? product : { ...product, costPerItem: Number(costPerItem) };
+    const privateProduct = privateSnap.data();
+    const costPerItem = privateProduct?.costPerItem ?? product.costPerItem;
+    const packageDimensions = privateProduct?.packageDimensions;
+    const packagingProfileId = privateProduct?.packagingProfileId;
+    const productWeightKg = privateProduct?.productWeightKg;
+    return {
+      ...product,
+      ...(costPerItem === undefined ? {} : { costPerItem: Number(costPerItem) }),
+      ...(packageDimensions && typeof packageDimensions === 'object' ? { packageDimensions } : {}),
+      ...(isPackagingProfileId(packagingProfileId) ? { packagingProfileId } : {}),
+      ...(typeof productWeightKg === 'number' ? { productWeightKg } : {}),
+    };
   } catch {
     // Public or non-owner reads are not permitted to inspect private cost data.
     const publicProduct = { ...product };
     delete publicProduct.costPerItem;
+    delete publicProduct.packageDimensions;
+    delete publicProduct.packagingProfileId;
+    delete publicProduct.productWeightKg;
     return publicProduct as Product;
   }
 }

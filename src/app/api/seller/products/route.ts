@@ -3,6 +3,7 @@ import { adminDb } from '@/lib/firebase/admin';
 import type { Product } from '@/types';
 import { requireServerRole } from '@/lib/firebase/server-auth';
 import { revalidatePath } from 'next/cache';
+import { validateProductPackagingAssignment } from '@/lib/products/packaging-profiles';
 
 export async function POST(req: NextRequest) {
   try {
@@ -18,6 +19,18 @@ export async function POST(req: NextRequest) {
       : '';
     const price = Number(productData.price);
     const stock = Number(productData.stock);
+    if (productData.packageDimensions !== undefined) {
+      return NextResponse.json({ error: 'Use a centrally configured packaging profile; product dimensions cannot be submitted directly.' }, { status: 400 });
+    }
+    const profileId = productData.packagingProfileId;
+    const profileSnap = typeof profileId === 'string'
+      ? await adminDb.collection('packagingProfiles').doc(profileId).get()
+      : null;
+    const packageAssignment = validateProductPackagingAssignment({
+      packagingProfileId: profileId,
+      productWeightKg: productData.productWeightKg,
+    }, profileSnap?.data());
+    if (!packageAssignment.valid) return NextResponse.json({ error: packageAssignment.error }, { status: 400 });
     if (!title || !slug || !Number.isFinite(price) || price <= 0 || !productData.categoryId || !Array.isArray(productData.images) || productData.images.length === 0) {
       return NextResponse.json(
         { error: 'Title, a unique URL slug, valid price, category, and at least one image are required' },
@@ -57,6 +70,7 @@ export async function POST(req: NextRequest) {
       ...(productData.costPerItem !== undefined && productData.costPerItem !== '' && Number.isFinite(Number(productData.costPerItem))
         ? { costPerItem: Number(productData.costPerItem) }
         : {}),
+      ...(packageAssignment.assignment || {}),
       sku: productData.sku || `SKU-${Date.now().toString().slice(-6)}`,
       stock,
       lowStockThreshold: Number(productData.lowStockThreshold) || 3,
@@ -76,11 +90,15 @@ export async function POST(req: NextRequest) {
       updatedAt: now,
     };
 
-    const { costPerItem, ...publicProduct } = newProduct;
+    const { costPerItem, packagingProfileId, productWeightKg, ...publicProduct } = newProduct;
     const productBatch = adminDb.batch();
     productBatch.set(newDocRef, publicProduct);
-    if (costPerItem !== undefined) {
-      productBatch.set(adminDb.collection('productPrivate').doc(newDocRef.id), { costPerItem });
+    if (costPerItem !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+      productBatch.set(adminDb.collection('productPrivate').doc(newDocRef.id), {
+        ...(costPerItem !== undefined ? { costPerItem } : {}),
+        ...(packagingProfileId ? { packagingProfileId } : {}),
+        ...(productWeightKg !== undefined ? { productWeightKg } : {}),
+      });
     }
     await productBatch.commit();
     revalidatePath('/', 'page');

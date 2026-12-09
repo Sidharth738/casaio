@@ -32,6 +32,8 @@ let userProfile;
 let accountExists;
 let verifyTokenError;
 let tokenEmailVerified;
+let acceptanceExists;
+let acceptanceRecord;
 let transactionQueue;
 
 function request(body) {
@@ -45,6 +47,14 @@ beforeEach(() => {
   accountExists = false;
   verifyTokenError = undefined;
   tokenEmailVerified = true;
+  acceptanceExists = true;
+  acceptanceRecord = {
+    uid: 'synthetic-emulator-user',
+    termsVersion: '2026-12-02',
+    privacyVersion: '2026-12-02',
+    acceptedAt: { toDate: () => new Date('2026-12-02T00:00:00.000Z') },
+    method: 'email_password',
+  };
   transactionQueue = Promise.resolve();
 
   mock.method(adminAuth, 'verifyIdToken', async (token) => {
@@ -64,7 +74,15 @@ beforeEach(() => {
     return 'synthetic-session-cookie';
   });
   mock.method(adminDb, 'collection', (collection) => ({
-    doc: (uid) => ({ collection, uid }),
+    doc: (uid) => ({
+      collection,
+      uid,
+      id: uid,
+      get: async () => ({
+        exists: acceptanceExists,
+        data: () => ({ termsVersion: '2026-12-02', privacyVersion: '2026-12-02' }),
+      }),
+    }),
   }));
   mock.method(adminDb, 'runTransaction', async (operation) => {
     let release;
@@ -73,11 +91,17 @@ beforeEach(() => {
     await previous;
     try {
       return await operation({
-        get: async () => ({ exists: accountExists, data: () => userProfile }),
+        get: async (reference) => reference.collection === 'users'
+          ? { exists: accountExists, data: () => userProfile }
+          : { exists: acceptanceExists, data: () => acceptanceRecord },
         create: (_reference, profile) => {
           calls.push(['createProfile', _reference.collection, _reference.uid]);
           userProfile = structuredClone(profile);
           accountExists = true;
+        },
+        update: (_reference, update) => {
+          calls.push(['updateProfile', _reference.collection, _reference.uid]);
+          userProfile = { ...userProfile, ...structuredClone(update) };
         },
       });
     } finally {
@@ -108,6 +132,10 @@ test('verifies a synthetic Firebase ID token and creates a customer session cook
   assert.equal(calls[2][2].expiresIn, 5 * 24 * 60 * 60 * 1000);
   assert.equal(userProfile.uid, 'synthetic-emulator-user');
   assert.equal(userProfile.role, 'customer');
+  assert.deepEqual(userProfile.policyAcceptance, {
+    termsVersion: '2026-12-02',
+    privacyVersion: '2026-12-02',
+  });
 
   const sessionCookie = response.cookies.get('casaio_session');
   assert.equal(sessionCookie.value, 'synthetic-session-cookie');
@@ -144,6 +172,11 @@ test('preserves an existing profile and its role instead of bootstrapping over i
   assert.equal(body.user.role, 'seller');
   assert.equal(userProfile.displayName, 'Existing Profile');
   assert.equal(userProfile.createdAt, 'original-created-at');
+  assert.deepEqual(userProfile.policyAcceptance, {
+    termsVersion: '2026-12-02',
+    privacyVersion: '2026-12-02',
+  });
+  assert.equal(calls.some(([name]) => name === 'updateProfile'), true);
   assert.equal(calls.some(([name]) => name === 'createProfile'), false);
 });
 
@@ -158,6 +191,18 @@ test('rejects an unverified password account without creating its profile or ses
   assert.equal(accountExists, false);
   assert.equal(calls.some(([name]) => name === 'createProfile'), false);
   assert.equal(calls.some(([name]) => name === 'createSessionCookie'), false);
+});
+
+test('does not create a server session when current policy acceptance is missing', async () => {
+  acceptanceExists = false;
+
+  const response = await POST(request({ idToken: 'synthetic-emulator-issued-id-token' }));
+  const body = await response.json();
+
+  assert.equal(response.status, 403);
+  assert.equal(body.code, 'auth/policy-acceptance-required');
+  assert.equal(calls.some(([name]) => name === 'createSessionCookie'), false);
+  assert.equal(response.cookies.get('casaio_session')?.maxAge, 0);
 });
 
 test('concurrent session requests create a missing profile once and preserve it on the next request', async () => {

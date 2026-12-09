@@ -102,7 +102,7 @@ function getLazyDefaultDb(): Firestore {
   const projectId =
     process.env.FIREBASE_PROJECT_ID ||
     process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
-    'casaio-app';
+    'casaio-f17ce';
 
   if (getApps().length === 0) {
     const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;

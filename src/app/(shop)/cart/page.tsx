@@ -9,9 +9,11 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { useCurrency } from '@/hooks/useCurrency';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
+import { getTaxPresentation } from '@/lib/orders/tax-presentation';
 
 export default function CartPage() {
-  const { formatPrice } = useCurrency();
+  const { formatPrice, region } = useCurrency();
+  const taxPresentation = getTaxPresentation(region.code);
   const { items, itemCount, subtotal, shipping, total, updateQuantity, removeItem, clearCart } = useCart();
 
   if (items.length === 0) {
@@ -164,15 +166,15 @@ export default function CartPage() {
               <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60">
                 <Truck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold text-zinc-900">Insured Dropship</p>
-                  <p className="text-[11px] text-zinc-500">Free transit door-to-door.</p>
+                  <p className="font-semibold text-zinc-900">International Delivery</p>
+                  <p className="text-[11px] text-zinc-500">Estimates depend on destination and shipping service.</p>
                 </div>
               </div>
               <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60">
                 <RefreshCw className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold text-zinc-900">7-Day Returns</p>
-                  <p className="text-[11px] text-zinc-500">Hassle-free reverse pickup.</p>
+                  <p className="font-semibold text-zinc-900">Returns &amp; Refunds</p>
+                  <p className="text-[11px] text-zinc-500">Eligibility and arrangements are not fully specified yet. See the <Link className="underline" href="/returns-refunds">current policy</Link> before arranging a return.</p>
                 </div>
               </div>
             </div>
@@ -193,14 +195,14 @@ export default function CartPage() {
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Estimated Shipping</span>
+                  <span>Shipping charge</span>
                   <span className="text-emerald-700 font-semibold uppercase">
-                    {shipping === 0 ? 'Free Insured' : formatPrice(shipping)}
+                    {shipping === 0 ? 'Complimentary' : formatPrice(shipping)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>GST (18%)</span>
-                  <span className="text-zinc-500 italic">Included in item prices</span>
+                  <span>{taxPresentation.cartTaxLabel}</span>
+                  <span className="text-zinc-500 italic">{taxPresentation.cartTaxDetail}</span>
                 </div>
               </div>
 
@@ -229,7 +231,7 @@ export default function CartPage() {
               {/* Trust Footer */}
               <div className="pt-6 mt-6 border-t border-zinc-100 text-center">
                 <p className="text-[11px] text-zinc-400">
-                  Payments encrypted &amp; verified via Razorpay &bull; Cash on Delivery Available
+                  Online payments are processed through Razorpay
                 </p>
               </div>
             </Card>

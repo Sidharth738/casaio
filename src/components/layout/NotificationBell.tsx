@@ -12,6 +12,9 @@ import {
   CheckCheck,
   Loader2,
   ChevronRight,
+  Truck,
+  CreditCard,
+  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import type { AppNotification } from '@/types';
@@ -102,6 +105,13 @@ export function NotificationBell() {
     switch (type) {
       case 'order':
         return <Package className="w-3.5 h-3.5 text-orange-600" />;
+      case 'fulfillment':
+        return <Truck className="w-3.5 h-3.5 text-blue-600" />;
+      case 'payment':
+        return <CreditCard className="w-3.5 h-3.5 text-emerald-600" />;
+      case 'return':
+      case 'refund':
+        return <RotateCcw className="w-3.5 h-3.5 text-violet-600" />;
       case 'seller_application':
         return <Store className="w-3.5 h-3.5 text-blue-600" />;
       case 'stock_alert':

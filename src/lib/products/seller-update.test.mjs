@@ -10,12 +10,19 @@ const current = {
   title: 'Original product',
 };
 
-function makeStore({ products = { 'product-one': current }, categories = { 'category-one': { slug: 'decor', isActive: true } } } = {}) {
+const smallProfile = {
+  profileId: 'small', displayName: 'Small', lengthCm: 20, widthCm: 15, heightCm: 10,
+  tareWeightKg: 0.2, maxSupportedGrossWeightKg: 2, isActive: true,
+  configurationVersion: 1, createdAt: '2026-12-05T00:00:00.000Z', updatedAt: '2026-12-05T00:00:00.000Z',
+};
+
+function makeStore({ products = { 'product-one': current }, categories = { 'category-one': { slug: 'decor', isActive: true } }, profiles = { small: smallProfile } } = {}) {
   const writes = [];
   const store = {
     writes,
     async getProduct(id) { return products[id] ?? null; },
     async getCategory(id) { return categories[id] ?? null; },
+    async getPackagingProfile(id) { return profiles[id] ?? null; },
     async findProductIdsBySlug(slug) {
       return Object.entries(products).filter(([, product]) => product.slug === slug).map(([id]) => id);
     },
@@ -38,6 +45,30 @@ test('rejects a seller updating another seller product', async () => {
   const result = await processSellerProductUpdate(seller, 'product-one', { title: 'Updated product' }, store);
   assert.equal(result.status, 403);
   assert.equal(store.writes.length, 0);
+});
+
+test('only the owning seller can assign a centrally configured packaging profile', async () => {
+  const store = makeStore();
+  const accepted = await processSellerProductUpdate(seller, 'product-one', { packagingProfileId: 'small', productWeightKg: 0.8 }, store);
+  assert.equal(accepted.status, 200);
+  assert.equal(store.writes[0].updates.packagingProfileId, 'small');
+  assert.equal(store.writes[0].updates.productWeightKg, 0.8);
+
+  const otherSellerStore = makeStore({ products: { 'product-one': { ...current, sellerId: 'seller-two' } } });
+  const rejected = await processSellerProductUpdate(seller, 'product-one', { packagingProfileId: 'small', productWeightKg: 0.8 }, otherSellerStore);
+  assert.equal(rejected.status, 403);
+  assert.equal(otherSellerStore.writes.length, 0);
+});
+
+test('seller cannot use inactive, unknown, or overweight packaging profiles', async () => {
+  const inactive = makeStore({ profiles: { small: { ...smallProfile, isActive: false } } });
+  const unknown = makeStore({ profiles: {} });
+  for (const store of [inactive, unknown]) {
+    assert.equal((await processSellerProductUpdate(seller, 'product-one', { packagingProfileId: 'small', productWeightKg: 0.8 }, store)).status, 400);
+  }
+  const overweight = makeStore();
+  assert.equal((await processSellerProductUpdate(seller, 'product-one', { packagingProfileId: 'small', productWeightKg: 2 }, overweight)).status, 400);
+  assert.equal(overweight.writes.length, 0);
 });
 
 test('rejects invalid and protected seller fields', async () => {

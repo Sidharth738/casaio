@@ -64,7 +64,8 @@ function initAdmin(): App {
   const projectId =
     process.env.FIREBASE_PROJECT_ID ||
     process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
-    'casaio-app';
+    'casaio-f17ce';
+  const storageBucket = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim();
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   let privateKey = process.env.FIREBASE_PRIVATE_KEY;
 
@@ -79,8 +80,7 @@ function initAdmin(): App {
         clientEmail,
         privateKey,
       }),
-      storageBucket:
-        process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || `${projectId}.appspot.com`,
+      ...(storageBucket ? { storageBucket } : {}),
     });
   }
 
@@ -88,8 +88,7 @@ function initAdmin(): App {
   try {
     return initializeApp({
       projectId,
-      storageBucket:
-        process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || `${projectId}.appspot.com`,
+      ...(storageBucket ? { storageBucket } : {}),
     });
   } catch {
     console.warn('Firebase Admin initialized with fallback options');

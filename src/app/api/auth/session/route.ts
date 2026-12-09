@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
+import { getPolicyAcceptanceDocumentId } from '@/lib/auth/policy-acceptance';
+import {
+  buildCurrentPolicyAcceptanceMirror,
+  isCurrentPolicyAcceptanceMirror,
+  isValidCurrentPolicyAcceptanceRecord,
+} from '@/lib/auth/policy-acceptance-mirror';
 
 export async function POST(request: NextRequest) {
   try {
@@ -31,11 +37,18 @@ export async function POST(request: NextRequest) {
     // Read, validate, and bootstrap the profile in one transaction. Competing
     // sign-ins must not overwrite a profile created by another request.
     const userDocRef = adminDb.collection('users').doc(uid);
-    const role = await adminDb.runTransaction(async (transaction) => {
-      const userDoc = await transaction.get(userDocRef);
+    const acceptanceRef = adminDb.collection('policyAcceptances').doc(getPolicyAcceptanceDocumentId(uid));
+    const { role, hasCurrentAcceptance } = await adminDb.runTransaction(async (transaction) => {
+      const [userDoc, acceptanceDoc] = await Promise.all([
+        transaction.get(userDocRef),
+        transaction.get(acceptanceRef),
+      ]);
       const profileRole = userDoc.exists
         ? (userDoc.data()?.role as string) || 'customer'
         : 'customer';
+      const acceptance = acceptanceDoc.data();
+      const hasCurrentAcceptance = acceptanceDoc.exists &&
+        isValidCurrentPolicyAcceptanceRecord(uid, acceptanceRef.id, acceptance);
 
       if (userDoc.data()?.status === 'suspended') {
         throw Object.assign(new Error('Account is suspended'), { statusCode: 403 });
@@ -57,7 +70,7 @@ export async function POST(request: NextRequest) {
       if (!userDoc.exists) {
         // First-time social sign-in or missing verified user profile.
         const now = new Date().toISOString();
-        transaction.create(userDocRef, {
+        const profile = {
           uid,
           email: email || '',
           displayName: name || email?.split('@')[0] || 'Customer',
@@ -66,11 +79,35 @@ export async function POST(request: NextRequest) {
           status: 'active',
           createdAt: now,
           updatedAt: now,
+          ...(hasCurrentAcceptance ? { policyAcceptance: buildCurrentPolicyAcceptanceMirror() } : {}),
+        };
+        transaction.create(userDocRef, profile);
+      } else if (hasCurrentAcceptance &&
+          !isCurrentPolicyAcceptanceMirror(userDoc.data()?.policyAcceptance)) {
+        transaction.update(userDocRef, {
+          policyAcceptance: buildCurrentPolicyAcceptanceMirror(),
         });
       }
 
-      return profileRole;
+      return { role: profileRole, hasCurrentAcceptance };
     });
+
+    if (!hasCurrentAcceptance) {
+      const response = NextResponse.json({
+        error: 'Please review and acknowledge the current Terms of Service and Privacy Policy to continue.',
+        code: 'auth/policy-acceptance-required',
+      }, { status: 403 });
+      response.cookies.set({
+        name: 'casaio_session',
+        value: '',
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 0,
+      });
+      return response;
+    }
 
     const sessionCookie = await adminAuth.createSessionCookie(idToken, {
       expiresIn: 1000 * 60 * 60 * 24 * 5,

@@ -267,9 +267,11 @@ export default function AdminOrdersPage() {
                         <option value="processing">Processing</option>
                         <option value="shipped">Shipped</option>
                         <option value="out_for_delivery">Out for Delivery</option>
-                        <option value="delivered">Delivered</option>
-                        <option value="cancelled">Cancelled</option>
+                        {!['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery'].includes(o.orderStatus) && (
+                          <option value={o.orderStatus} disabled>{o.orderStatus.replace(/_/g, ' ')} (workflow controlled)</option>
+                        )}
                       </select>
+                      <p className="mt-1 text-[10px] text-zinc-500">Cancellation and delivery are recorded through their dedicated workflows.</p>
                     </td>
                   </tr>
                 ))}

@@ -1,4 +1,5 @@
 import { SellerProductUpdateSchema } from '@/lib/validators/product';
+import { validateProductPackagingAssignment } from '@/lib/products/packaging-profiles';
 
 export type SellerUpdateUser = { uid: string; role: string; sellerStatus?: string } | null;
 export type SellerUpdateProduct = Record<string, unknown> & {
@@ -13,6 +14,7 @@ export interface SellerProductUpdateStore {
   getProduct(id: string): Promise<SellerUpdateProduct | null>;
   getCategory(id: string): Promise<SellerUpdateCategory | null>;
   findProductIdsBySlug(slug: string): Promise<string[]>;
+  getPackagingProfile?(id: string): Promise<unknown | null>;
   updateProduct(id: string, updates: Record<string, unknown>): Promise<void>;
 }
 
@@ -54,6 +56,19 @@ export async function processSellerProductUpdate(
   const updates: Record<string, unknown> = { ...parsed.data };
   if (Object.keys(updates).length === 0) {
     return { status: 400, body: { error: 'No product changes provided' } };
+  }
+
+  if (Object.prototype.hasOwnProperty.call(updates, 'packagingProfileId') ||
+      Object.prototype.hasOwnProperty.call(updates, 'productWeightKg')) {
+    const profileId = updates.packagingProfileId;
+    const profileValue = typeof profileId === 'string'
+      ? await store.getPackagingProfile?.(profileId)
+      : undefined;
+    const assignment = validateProductPackagingAssignment({
+      packagingProfileId: profileId,
+      productWeightKg: updates.productWeightKg,
+    }, profileValue);
+    if (!assignment.valid) return { status: 400, body: { error: assignment.error } };
   }
 
   if (typeof updates.slug === 'string') {

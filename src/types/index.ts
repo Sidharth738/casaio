@@ -7,3 +7,6 @@ export * from './review';
 export * from './coupon';
 export * from './notification';
 export * from './wishlist';
+export * from './shipment';
+export * from './shipping-quote';
+export * from './returns';

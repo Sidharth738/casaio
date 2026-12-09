@@ -35,10 +35,12 @@ export default function SellerOrderDetailPage() {
 
   // Dispatch form state
   const [fulfillmentStatus, setFulfillmentStatus] = useState<FulfillmentStatus>('processing');
-  const [carrier, setCarrier] = useState('Delhivery Express');
+  const [carrier, setCarrier] = useState('');
   const [trackingNumber, setTrackingNumber] = useState('');
   const [trackingUrl, setTrackingUrl] = useState('');
   const [estimatedDelivery, setEstimatedDelivery] = useState('');
+  const [selectedItemKey, setSelectedItemKey] = useState('');
+  const [reason, setReason] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -51,6 +53,7 @@ export default function SellerOrderDetailPage() {
           // Pre-populate if seller has already set tracking on items
           const sellerItem = data?.items.find((i) => i.sellerId === user?.uid) || data?.items[0];
           if (sellerItem) {
+            setSelectedItemKey(sellerItem.itemId || `legacy:${sellerItem.legacyItemIndex}`);
             setFulfillmentStatus(sellerItem.fulfillmentStatus || 'processing');
             if (sellerItem.trackingDetails?.carrier) {
               setCarrier(sellerItem.trackingDetails.carrier);
@@ -92,8 +95,13 @@ export default function SellerOrderDetailPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sellerId: user.uid,
+          ...(selectedItem?.itemId ? { itemId: selectedItem.itemId } : {
+            legacyItemIndex: selectedItem?.legacyItemIndex,
+            expectedProductId: selectedItem?.productId,
+            expectedVariantSku: selectedItem?.variantSku || '',
+          }),
           fulfillmentStatus,
+          reason,
           carrier,
           trackingNumber,
           trackingUrl,
@@ -107,10 +115,15 @@ export default function SellerOrderDetailPage() {
       }
 
       setSuccessMessage('Fulfillment status and courier milestone updated successfully!');
-
-      // Refresh order view
+      setReason('');
       const refreshed = await getSellerOrderById(orderId);
-      setOrder(refreshed);
+      if (refreshed) {
+        setOrder(refreshed);
+        const currentItem = refreshed.items.find((item) =>
+          (item.itemId || `legacy:${item.legacyItemIndex}`) === selectedItemKey
+        );
+        if (currentItem) setFulfillmentStatus(currentItem.fulfillmentStatus);
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'An error occurred';
       setErrorMessage(msg);
@@ -118,6 +131,10 @@ export default function SellerOrderDetailPage() {
       setIsUpdating(false);
     }
   };
+
+  const selectedItem = order?.items.find((item) =>
+    (item.itemId || `legacy:${item.legacyItemIndex}`) === selectedItemKey
+  );
 
   if (loading) {
     return (
@@ -178,7 +195,7 @@ export default function SellerOrderDetailPage() {
       </div>
 
       <div className="p-4 rounded-xl border border-zinc-200 bg-white text-xs text-zinc-700">
-        Payment status: <span className="font-semibold capitalize">{order.paymentMethod === 'cod' ? `Cash on Delivery · ${order.paymentStatus.replace(/_/g, ' ')}` : order.paymentStatus.replace(/_/g, ' ')}</span>
+        Payment status: <span className="font-semibold capitalize">{order.paymentStatus.replace(/_/g, ' ')}</span>
         {order.paymentMethod === 'razorpay' && order.paymentStatus !== 'captured' && (
           <p className="mt-1 text-zinc-500">Online payment is not captured. Dispatch remains unavailable until payment is confirmed.</p>
         )}
@@ -306,6 +323,32 @@ export default function SellerOrderDetailPage() {
             </div>
 
             <div>
+              {order && order.items.length > 1 && (
+                <div className="mb-4">
+                  <label className="block text-xs font-medium text-zinc-700 mb-1.5">Order item *</label>
+                  <select
+                    value={selectedItemKey}
+                    onChange={(event) => {
+                      const item = order.items.find((entry) => (entry.itemId || `legacy:${entry.legacyItemIndex}`) === event.target.value);
+                      setSelectedItemKey(event.target.value);
+                      if (item) setFulfillmentStatus(item.fulfillmentStatus);
+                      if (item) {
+                        setCarrier(item.trackingDetails?.carrier || '');
+                        setTrackingNumber(item.trackingDetails?.trackingNumber || '');
+                        setTrackingUrl(item.trackingDetails?.trackingUrl || '');
+                        setEstimatedDelivery(item.trackingDetails?.estimatedDelivery || '');
+                      }
+                    }}
+                    className="w-full h-10 px-3 text-xs border border-zinc-200 rounded-lg"
+                  >
+                    {order.items.map((item) => (
+                      <option key={item.itemId || `legacy:${item.legacyItemIndex}`} value={item.itemId || `legacy:${item.legacyItemIndex}`}>
+                        {item.title} — {item.fulfillmentStatus}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <label className="block text-xs font-medium text-zinc-700 mb-1.5">
                 Milestone Status *
               </label>
@@ -314,20 +357,28 @@ export default function SellerOrderDetailPage() {
                 onChange={(e) => setFulfillmentStatus(e.target.value as FulfillmentStatus)}
                 className="w-full h-10 px-3 text-xs border border-zinc-200 rounded-lg focus:outline-none focus:border-zinc-900"
               >
-                <option value="processing">Processing & Atelier Packaging</option>
-                <option value="shipped">Shipped (Dispatched to Courier)</option>
-                <option value="out_for_delivery">Out for Delivery</option>
-                <option value="delivered">Delivered to Client</option>
-                <option value="cancelled">Cancelled</option>
+                {selectedItem && <option value={selectedItem.fulfillmentStatus}>{selectedItem.fulfillmentStatus.replace(/_/g, ' ')}</option>}
+                {selectedItem?.fulfillmentStatus === 'assigned' && <option value="accepted">Accept Assignment</option>}
+                {selectedItem?.fulfillmentStatus === 'assigned' && <option value="rejected">Reject Assignment</option>}
+                {(selectedItem?.fulfillmentStatus === 'accepted' || selectedItem?.fulfillmentStatus === 'pending') && <option value="processing">Start Processing</option>}
+                {selectedItem?.fulfillmentStatus === 'processing' && <option value="packed">Packed</option>}
+                {selectedItem?.fulfillmentStatus === 'packed' && <option value="dispatched">Dispatched</option>}
+                {(selectedItem?.fulfillmentStatus === 'processing' || selectedItem?.fulfillmentStatus === 'pending') && <option value="shipped">Shipped (legacy flow)</option>}
+                {(selectedItem?.fulfillmentStatus === 'dispatched' || selectedItem?.fulfillmentStatus === 'shipped') && <option value="out_for_delivery">Out for Delivery</option>}
+                {(selectedItem?.fulfillmentStatus === 'dispatched' || selectedItem?.fulfillmentStatus === 'shipped' || selectedItem?.fulfillmentStatus === 'out_for_delivery') && <option value="delivered">Delivered</option>}
               </select>
             </div>
 
+            {fulfillmentStatus === 'rejected' && (
+              <Input label="Rejection reason *" value={reason} onChange={(event) => setReason(event.target.value)} required />
+            )}
+
             <Input
-              label="Logistics Carrier *"
+              label="Logistics Carrier"
               placeholder="e.g. Delhivery, BlueDart, DTDC, FedEx"
               value={carrier}
               onChange={(e) => setCarrier(e.target.value)}
-              required
+              required={fulfillmentStatus === 'dispatched' || fulfillmentStatus === 'shipped'}
             />
 
             <Input
@@ -335,6 +386,7 @@ export default function SellerOrderDetailPage() {
               placeholder="e.g. DEL-1092837465"
               value={trackingNumber}
               onChange={(e) => setTrackingNumber(e.target.value)}
+              required={fulfillmentStatus === 'dispatched' || fulfillmentStatus === 'shipped'}
             />
 
             <Input

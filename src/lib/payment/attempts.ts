@@ -12,6 +12,10 @@ export function getCheckoutCoordinationRef(userId: string) {
   return adminDb.collection('checkoutRequests').doc(`_checkout_coord_${userId}`);
 }
 
+export function getCheckoutLaunchClaimRef(orderId: string) {
+  return adminDb.collection('paymentLaunchClaims').doc(orderId);
+}
+
 /** Razorpay's SDK wraps Axios but does not expose a timeout option in its public config. */
 export function configureRazorpayTimeout(client: Razorpay, timeoutMs = PAYMENT_STATUS_TIMEOUT_MS) {
   const sdkClient = client as unknown as {

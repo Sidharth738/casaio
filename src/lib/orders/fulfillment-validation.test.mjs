@@ -4,6 +4,7 @@ import {
   isValidFulfillmentTransition,
   computeOverallOrderStatus,
   validatePaymentForFulfillment,
+  isPaymentEligibleForSupplierFulfillment,
 } from './fulfillment-validation.ts';
 
 test('allows re-saving the identical status (e.g. updating tracking info)', () => {
@@ -20,6 +21,19 @@ test('allows forward status progression', () => {
   assert.equal(isValidFulfillmentTransition('shipped', 'out_for_delivery').valid, true);
   assert.equal(isValidFulfillmentTransition('shipped', 'delivered').valid, true);
   assert.equal(isValidFulfillmentTransition('out_for_delivery', 'delivered').valid, true);
+});
+
+test('enforces the supplier assignment, acceptance, processing, packing, dispatch, and delivery sequence', () => {
+  assert.equal(isValidFulfillmentTransition('awaiting_assignment', 'assigned').valid, true);
+  assert.equal(isValidFulfillmentTransition('assigned', 'accepted').valid, true);
+  assert.equal(isValidFulfillmentTransition('assigned', 'rejected').valid, true);
+  assert.equal(isValidFulfillmentTransition('accepted', 'processing').valid, true);
+  assert.equal(isValidFulfillmentTransition('processing', 'packed').valid, true);
+  assert.equal(isValidFulfillmentTransition('packed', 'dispatched').valid, true);
+  assert.equal(isValidFulfillmentTransition('dispatched', 'out_for_delivery').valid, true);
+  assert.equal(isValidFulfillmentTransition('out_for_delivery', 'delivered').valid, true);
+  assert.equal(isValidFulfillmentTransition('awaiting_assignment', 'processing').valid, false);
+  assert.equal(isValidFulfillmentTransition('rejected', 'processing').valid, false);
 });
 
 test('allows cancellation before dispatch', () => {
@@ -116,11 +130,38 @@ test('computes overall order status across multi-vendor items', () => {
   );
 });
 
-test('validatePaymentForFulfillment permits shipping and delivery for captured online orders', () => {
+test('one supplier cannot mark a multi-supplier order delivered while another item remains undelivered', () => {
+  assert.equal(computeOverallOrderStatus([
+    { fulfillmentStatus: 'delivered' },
+    { fulfillmentStatus: 'dispatched' },
+  ], 'processing'), 'shipped');
+  assert.equal(computeOverallOrderStatus([
+    { fulfillmentStatus: 'delivered' },
+    { fulfillmentStatus: 'packed' },
+  ], 'processing'), 'processing');
+});
+
+test('validatePaymentForFulfillment permits supplier work only for captured Razorpay orders', () => {
   const capturedPayment = { method: 'razorpay', status: 'captured' };
+  assert.equal(validatePaymentForFulfillment(capturedPayment, 'processing').allowed, true);
   assert.equal(validatePaymentForFulfillment(capturedPayment, 'shipped').allowed, true);
   assert.equal(validatePaymentForFulfillment(capturedPayment, 'out_for_delivery').allowed, true);
   assert.equal(validatePaymentForFulfillment(capturedPayment, 'delivered').allowed, true);
+});
+
+test('supplier order eligibility requires a persisted captured Razorpay payment', () => {
+  assert.equal(isPaymentEligibleForSupplierFulfillment({ method: 'razorpay', status: 'captured' }), true);
+  assert.equal(isPaymentEligibleForSupplierFulfillment({ method: 'razorpay', status: 'captured', reconciliationRequired: true }), false);
+  for (const payment of [
+    { method: 'razorpay', status: 'pending' },
+    { method: 'razorpay', status: 'authorized' },
+    { method: 'razorpay', status: 'failed' },
+    { method: 'cod', status: 'pending' },
+    { method: 'cod', status: 'captured' },
+    undefined,
+  ]) {
+    assert.equal(isPaymentEligibleForSupplierFulfillment(payment), false);
+  }
 });
 
 test('validatePaymentForFulfillment blocks shipping and delivery for unpaid/pending online orders', () => {
@@ -129,7 +170,7 @@ test('validatePaymentForFulfillment blocks shipping and delivery for unpaid/pend
   // Dispatch transitions blocked
   const shipCheck = validatePaymentForFulfillment(pendingPayment, 'shipped');
   assert.equal(shipCheck.allowed, false);
-  assert.match(shipCheck.reason, /Payment must be captured first/);
+  assert.match(shipCheck.reason, /requires captured payment/i);
 
   const outCheck = validatePaymentForFulfillment(pendingPayment, 'out_for_delivery');
   assert.equal(outCheck.allowed, false);
@@ -138,7 +179,7 @@ test('validatePaymentForFulfillment blocks shipping and delivery for unpaid/pend
   assert.equal(deliverCheck.allowed, false);
 
   // Non-dispatch milestones permitted
-  assert.equal(validatePaymentForFulfillment(pendingPayment, 'processing').allowed, true);
+  assert.equal(validatePaymentForFulfillment(pendingPayment, 'processing').allowed, false);
   assert.equal(validatePaymentForFulfillment(pendingPayment, 'cancelled').allowed, true);
 });
 
@@ -153,12 +194,12 @@ test('validatePaymentForFulfillment blocks shipping and delivery for failed or m
   assert.equal(validatePaymentForFulfillment({ status: 'captured' }, 'shipped').allowed, false);
 });
 
-test('validatePaymentForFulfillment strictly rejects unknown or malformed payment methods for dispatch', () => {
+test('validatePaymentForFulfillment strictly rejects unknown or malformed payment methods for supplier work', () => {
   // Unknown methods
   const stripePayment = { method: 'stripe', status: 'captured' };
   const stripeCheck = validatePaymentForFulfillment(stripePayment, 'shipped');
   assert.equal(stripeCheck.allowed, false);
-  assert.match(stripeCheck.reason, /Unsupported payment method "stripe"/);
+  assert.match(stripeCheck.reason, /requires captured payment from Razorpay/i);
 
   const cryptoPayment = { method: 'crypto', status: 'captured' };
   assert.equal(validatePaymentForFulfillment(cryptoPayment, 'delivered').allowed, false);
@@ -168,22 +209,23 @@ test('validatePaymentForFulfillment strictly rejects unknown or malformed paymen
   assert.equal(validatePaymentForFulfillment({ method: 12345, status: 'captured' }, 'shipped').allowed, false);
   assert.equal(validatePaymentForFulfillment({ method: null, status: 'captured' }, 'shipped').allowed, false);
 
-  // Non-dispatch milestones still allowed for unknown/malformed methods
-  assert.equal(validatePaymentForFulfillment(stripePayment, 'processing').allowed, true);
+  // Cancellation remains possible before payment, but active supplier work does not.
+  assert.equal(validatePaymentForFulfillment(stripePayment, 'processing').allowed, false);
   assert.equal(validatePaymentForFulfillment(stripePayment, 'cancelled').allowed, true);
 });
 
-test('validatePaymentForFulfillment preserves legitimate COD fulfillment while payment is pending, but rejects failed COD', () => {
+test('validatePaymentForFulfillment blocks legacy unpaid COD orders from supplier work', () => {
   const pendingCod = { method: 'cod', status: 'pending' };
-  assert.equal(validatePaymentForFulfillment(pendingCod, 'shipped').allowed, true);
-  assert.equal(validatePaymentForFulfillment(pendingCod, 'out_for_delivery').allowed, true);
-  assert.equal(validatePaymentForFulfillment(pendingCod, 'delivered').allowed, true);
+  assert.equal(validatePaymentForFulfillment(pendingCod, 'processing').allowed, false);
+  assert.equal(validatePaymentForFulfillment(pendingCod, 'shipped').allowed, false);
+  assert.equal(validatePaymentForFulfillment(pendingCod, 'out_for_delivery').allowed, false);
+  assert.equal(validatePaymentForFulfillment(pendingCod, 'delivered').allowed, false);
 
   // Failed or cancelled COD orders cannot be dispatched
   const failedCod = { method: 'cod', status: 'failed' };
   const failedCheck = validatePaymentForFulfillment(failedCod, 'shipped');
   assert.equal(failedCheck.allowed, false);
-  assert.match(failedCheck.reason, /Cannot ship or deliver a COD order with payment status "failed"/);
+  assert.match(failedCheck.reason, /requires captured payment from Razorpay/i);
 
   const cancelledCod = { method: 'cod', status: 'cancelled' };
   assert.equal(validatePaymentForFulfillment(cancelledCod, 'delivered').allowed, false);

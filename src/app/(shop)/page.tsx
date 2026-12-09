@@ -16,12 +16,13 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { Metadata } from 'next';
+import { createPageMetadata } from '@/lib/seo';
 
-export const metadata: Metadata = {
-  title: 'Premium Curated Living & Artisan Home Decor',
-  description: 'Shop curated luxury furniture, architectural lighting, and artisanal home decor from verified workshops on Casaio.',
-  alternates: { canonical: '/' },
-};
+export const metadata: Metadata = createPageMetadata({
+  title: 'Premium Home Decor, Furniture & Lighting Online',
+  description: 'Discover premium home decor, modern furniture, decorative lighting and artisan-inspired accessories at Casaio. Explore curated collections and shop online.',
+  path: '/',
+});
 
 export const revalidate = 60;
 
@@ -29,27 +30,27 @@ export default async function HomePage() {
   const fallbackCategories = [
     {
       name: 'Living Room',
-      count: '140+ Pieces',
+      count: 'Explore Collection',
       imageUrl: 'https://images.unsplash.com/photo-1583847268964-b28dc8f51f92?auto=format&fit=crop&q=80&w=600',
-      href: '/categories/living-room',
+      href: '/categories',
     },
     {
       name: 'Architectural Lighting',
-      count: '85+ Fixtures',
+      count: 'Explore Collection',
       imageUrl: 'https://images.unsplash.com/photo-1507473885765-e6ed057f782c?auto=format&fit=crop&q=80&w=600',
-      href: '/categories/lighting',
+      href: '/categories',
     },
     {
       name: 'Artisan Decor & Vases',
-      count: '210+ Objects',
+      count: 'Explore Collection',
       imageUrl: 'https://images.unsplash.com/photo-1578500494198-246f612d3b3d?auto=format&fit=crop&q=80&w=600',
-      href: '/categories/decor',
+      href: '/categories',
     },
     {
       name: 'Dining & Kitchenware',
-      count: '95+ Sets',
+      count: 'Explore Collection',
       imageUrl: 'https://images.unsplash.com/photo-1556911220-e15b29be8c8f?auto=format&fit=crop&q=80&w=600',
-      href: '/categories/kitchen',
+      href: '/categories',
     },
   ];
 
@@ -100,7 +101,7 @@ export default async function HomePage() {
               </h1>
 
               <p className="text-base sm:text-lg text-zinc-600 max-w-xl leading-relaxed">
-                Casaio connects selective homeowners with certified artisan workshops and verified suppliers worldwide. Experience verified dropshipping with guaranteed quality control, secure Razorpay checkout, and express delivery.
+                Casaio connects selective homeowners with artisan workshops and suppliers. Explore curated collections and secure checkout, with international delivery arrangements confirmed according to your destination and shipping service.
               </p>
 
               <div className="flex flex-wrap items-center gap-4 pt-2">
@@ -123,12 +124,12 @@ export default async function HomePage() {
                   <p className="text-xs text-zinc-500 mt-0.5">Authenticity Vetted</p>
                 </div>
                 <div>
-                  <p className="font-serif text-2xl font-bold text-zinc-900">₹0</p>
-                  <p className="text-xs text-zinc-500 mt-0.5">COD Processing Fee</p>
+                  <p className="font-serif text-2xl font-bold text-zinc-900">Razorpay</p>
+                  <p className="text-xs text-zinc-500 mt-0.5">Razorpay online payments</p>
                 </div>
                 <div>
-                  <p className="font-serif text-2xl font-bold text-zinc-900">7 Days</p>
-                  <p className="text-xs text-zinc-500 mt-0.5">Hassle-Free Returns</p>
+                  <p className="font-serif text-2xl font-bold text-zinc-900">Returns</p>
+                  <p className="text-xs text-zinc-500 mt-0.5"><Link href="/returns-refunds" className="underline">See current policy</Link></p>
                 </div>
               </div>
             </div>
@@ -141,7 +142,7 @@ export default async function HomePage() {
                     src="https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?auto=format&fit=crop&q=80&w=1200"
                     alt="Casaio Curated Living Room Design"
                     fill
-                    priority
+                    preload
                     fetchPriority="high"
                     quality={65}
                     sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 500px"
@@ -268,7 +269,7 @@ export default async function HomePage() {
                   Manufacture Or Curate Luxury Goods? Partner with Casaio.
                 </h2>
                 <p className="text-sm text-zinc-300 max-w-2xl leading-relaxed">
-                  Join our curated dropshipping marketplace. We handle the storefront, secure payments via Razorpay, and direct customer acquisition. You maintain your inventory and ship directly with our pre-negotiated logistics partners.
+                  Join our curated dropshipping marketplace. We handle the storefront, secure payments via Razorpay, and direct customer acquisition. You maintain your inventory and arrange shipping for your orders.
                 </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 text-xs text-zinc-300">

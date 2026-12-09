@@ -5,9 +5,10 @@ const nextConfig: NextConfig = {
   // Keep framework tooling out of the customer-facing storefront preview.
   // Build and runtime errors are still surfaced by Next.js when they occur.
   devIndicators: false,
-  // Keep the isolated Refunds browser-test server from sharing the dev output
-  // directory and lock with a developer's existing Next.js process.
-  ...(process.env.CASAIO_PLAYWRIGHT_TEST === 'true' ? { distDir: '.next/playwright' } : {}),
+  // Keep each isolated browser-test server in its own Next.js output directory.
+  ...(process.env.CASAIO_PLAYWRIGHT_TEST === 'true'
+    ? { distDir: process.env.CASAIO_PLAYWRIGHT_DIST_DIR || '.next/playwright' }
+    : {}),
   images: {
     formats: ['image/avif', 'image/webp'],
     // Keep the storefront's existing per-image quality settings valid so
@@ -28,6 +29,16 @@ const nextConfig: NextConfig = {
     })),
   },
   productionBrowserSourceMaps: false,
+  async redirects() {
+    return [
+      {
+        source: '/:path*',
+        has: [{ type: 'host', value: 'www.casaio.in' }],
+        destination: 'https://casaio.in/:path*',
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       {

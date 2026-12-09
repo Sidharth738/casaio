@@ -12,6 +12,7 @@ import { getCategories } from '@/lib/firebase/firestore';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
+import type { PackagingProfile, PackagingProfileId } from '@/lib/products/packaging-profiles';
 
 interface ProductFormProps {
   initialProduct?: Product | null;
@@ -46,6 +47,11 @@ export const ProductForm: React.FC<ProductFormProps> = ({
   const [costPerItem, setCostPerItem] = useState(
     initialProduct?.costPerItem?.toString() || ''
   );
+  const [packagingProfiles, setPackagingProfiles] = useState<PackagingProfile[]>([]);
+  const [packagingProfilesLoaded, setPackagingProfilesLoaded] = useState(false);
+  const [packagingProfilesError, setPackagingProfilesError] = useState('');
+  const [packagingProfileId, setPackagingProfileId] = useState<PackagingProfileId | ''>(initialProduct?.packagingProfileId || '');
+  const [productWeightKg, setProductWeightKg] = useState(initialProduct?.productWeightKg?.toString() || '');
   const [sku, setSku] = useState(initialProduct?.sku || '');
   const [stock, setStock] = useState(initialProduct?.stock?.toString() || '10');
   const [lowStockThreshold, setLowStockThreshold] = useState(
@@ -93,6 +99,21 @@ export const ProductForm: React.FC<ProductFormProps> = ({
       isMounted = false;
     };
   }, [categoryId]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/product-packaging-profiles', { cache: 'no-store' })
+      .then(async (response) => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || 'Could not load active packaging profiles.');
+        if (active) setPackagingProfiles(Array.isArray(body.profiles) ? body.profiles : []);
+      })
+      .catch((error: unknown) => {
+        if (active) setPackagingProfilesError(error instanceof Error ? error.message : 'Could not load active packaging profiles.');
+      })
+      .finally(() => { if (active) setPackagingProfilesLoaded(true); });
+    return () => { active = false; };
+  }, []);
 
   // Image manipulation
   const handleImageUpload = async (file: File | undefined) => {
@@ -160,6 +181,18 @@ export const ProductForm: React.FC<ProductFormProps> = ({
     if (!categoryId) newErrors.categoryId = 'Category selection is required';
     if (images.length === 0) newErrors.images = 'At least one product image is required';
 
+    if (packagingProfileId) {
+      const selectedProfile = packagingProfiles.find((profile) => profile.id === packagingProfileId);
+      const contentsWeight = Number(productWeightKg);
+      if (!selectedProfile) {
+        newErrors.packagingProfile = 'Choose a currently configured and active packaging profile.';
+      } else if (!productWeightKg.trim() || !Number.isFinite(contentsWeight) || contentsWeight <= 0) {
+        newErrors.productWeightKg = 'Enter a positive product contents weight.';
+      } else if (contentsWeight + selectedProfile.tareWeightKg > selectedProfile.maxSupportedGrossWeightKg) {
+        newErrors.productWeightKg = 'Product weight plus packaging tare exceeds this profile maximum gross weight.';
+      }
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -184,6 +217,8 @@ export const ProductForm: React.FC<ProductFormProps> = ({
       price: parseFloat(price),
       compareAtPrice: compareAtPrice ? parseFloat(compareAtPrice) : undefined,
       costPerItem: costPerItem ? parseFloat(costPerItem) : undefined,
+      packagingProfileId: packagingProfileId || null,
+      productWeightKg: packagingProfileId ? Number(productWeightKg) : null,
       sku: sku.trim() || `SKU-${Date.now().toString().slice(-6)}`,
       stock: parseInt(stock),
       lowStockThreshold: parseInt(lowStockThreshold) || 3,
@@ -264,6 +299,34 @@ export const ProductForm: React.FC<ProductFormProps> = ({
             className="w-full p-3.5 text-xs border border-zinc-200 rounded-lg focus:outline-none focus:border-zinc-900 leading-relaxed font-sans"
           />
         </div>
+      </div>
+
+      <div className="bg-white rounded-2xl border border-zinc-200/80 p-6 sm:p-8 shadow-xs space-y-4">
+        <div className="pb-3 border-b border-zinc-100">
+          <h3 className="font-serif font-bold text-lg text-zinc-950">Standard packaging profile</h3>
+          <p className="text-xs text-zinc-500 mt-1">Select a centrally configured package for this product and enter its contents weight. These are estimates, not final shipment parcel measurements.</p>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label className="block text-xs font-medium text-zinc-700">Packaging profile
+            <select value={packagingProfileId} onChange={(event) => setPackagingProfileId(event.target.value as PackagingProfileId | '')} className="mt-1.5 h-10 w-full rounded-lg border border-zinc-200 bg-white px-3.5 text-xs">
+              <option value="">No profile assigned — not ready for shipping estimation</option>
+              {packagingProfileId && !packagingProfiles.some((profile) => profile.id === packagingProfileId) && <option value={packagingProfileId} disabled>{packagingProfileId} — inactive or unavailable</option>}
+              {packagingProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.displayName} · {profile.lengthCm} × {profile.widthCm} × {profile.heightCm} cm</option>)}
+            </select>
+          </label>
+          <Input label="Product contents weight (kg)" type="number" min="0.001" step="any" value={productWeightKg} onChange={(event) => setProductWeightKg(event.target.value)} error={errors.productWeightKg} disabled={!packagingProfileId} />
+        </div>
+        {packagingProfilesError && <p role="alert" className="text-xs text-rose-700">{packagingProfilesError}</p>}
+        {packagingProfilesLoaded && packagingProfiles.length === 0 && <p className="text-xs text-amber-800">No active configured profiles are available. This product remains editable but cannot be prepared for shipping estimation.</p>}
+        {errors.packagingProfile && <p role="alert" className="text-xs text-rose-600">{errors.packagingProfile}</p>}
+        {packagingProfileId && packagingProfiles.find((profile) => profile.id === packagingProfileId) && (() => {
+          const profile = packagingProfiles.find((candidate) => candidate.id === packagingProfileId)!;
+          return <div className="rounded-lg bg-zinc-50 p-3 text-xs text-zinc-700">
+            <p><strong>{profile.displayName}</strong>: {profile.lengthCm} × {profile.widthCm} × {profile.heightCm} cm</p>
+            <p className="mt-1">Packaging tare: {profile.tareWeightKg} kg · Maximum supported gross weight: {profile.maxSupportedGrossWeightKg} kg · Active</p>
+          </div>;
+        })()}
+        {initialProduct?.packageDimensions && !initialProduct.packagingProfileId && <p className="text-xs text-amber-800">This product has legacy package measurements but no standard profile. They are retained for history, not used as a profile assignment.</p>}
       </div>
 
       {/* 2. Media & Imagery Card */}

@@ -1,18 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createHash } from 'crypto';
+import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebase/admin';
 import type { DocumentReference } from 'firebase-admin/firestore';
 import type {
   Order,
   OrderItem,
+  OrderPricing,
   OrderStatus,
   OrderPayment,
   PaymentMethod,
   PaymentStatus,
 } from '@/types';
 import { requireServerUser } from '@/lib/firebase/server-auth';
+import { CURRENT_POLICY_VERSIONS } from '@/lib/auth/policy-acceptance';
+import { createPackagingProfileSnapshot, isPackagingProfileId, parsePackagingProfile } from '@/lib/products/packaging-profiles';
+import { createShippingAddressFingerprint, createShippingCartFingerprint, createShippingQuoteContextId } from '@/lib/shipping/quote-integrity';
+import { isShippingQuoteAcknowledgementValid, isShippingQuoteValidForCheckout } from '@/lib/shipping/quote-validation';
+import { createPickupMappingRateSnapshot } from '@/lib/shipments/pickup-mapping';
+import type { SupplierPickupMapping } from '@/types/shipment';
+import { rupeesToPaise } from '@/lib/orders/money';
 import { getActivePaymentAttemptRef, getCheckoutCoordinationRef, isCheckoutCoordinationFresh } from '@/lib/payment/attempts';
 import { calculateItemsSubtotal } from '@/lib/orders/money';
+import { supplierFinanceSnapshotId, SUPPLIER_EARNINGS_POLICY_VERSION } from '@/lib/suppliers/settlement-model';
+import { notifyOrderPlaced } from '@/lib/notifications/customer-lifecycle';
+import { normalizeIndianMobileNumber } from '@/lib/address/india-validation';
+import { prepareNewOrderItems } from '@/lib/orders/order-items';
 import {
   getCouponUserUsageKey,
   getLegacyCouponReservationState,
@@ -47,8 +60,14 @@ export async function POST(req: NextRequest) {
       checkoutRequestId,
       paymentMethod = 'razorpay',
       couponCode,
+      termsAcknowledged,
+      shippingQuoteId,
     } = body;
     const customerId = authenticatedUser.uid;
+
+    if (paymentMethod !== 'razorpay') {
+      return NextResponse.json({ error: 'Only prepaid Razorpay payments are supported.' }, { status: 400 });
+    }
 
     if (typeof checkoutRequestId !== 'string' || !/^[A-Za-z0-9_-]{16,80}$/.test(checkoutRequestId)) {
       return NextResponse.json({ error: 'Valid checkout request ID is required' }, { status: 400 });
@@ -162,8 +181,8 @@ export async function POST(req: NextRequest) {
       }, { status: 409 });
     }
 
-    if (!['razorpay', 'cod'].includes(paymentMethod)) {
-      return NextResponse.json({ error: 'Unsupported payment method' }, { status: 400 });
+    if (termsAcknowledged !== true) {
+      return NextResponse.json({ error: 'Please review and acknowledge the Terms of Service before placing your order.' }, { status: 400 });
     }
 
     // 1. Basic validation
@@ -182,6 +201,12 @@ export async function POST(req: NextRequest) {
       );
     }
     const cleanShippingAddress = addressValidation.cleanAddress;
+    const customerPhone = typeof customerDetails.phone === 'string' && customerDetails.phone.trim()
+      ? normalizeIndianMobileNumber(customerDetails.phone)
+      : cleanShippingAddress.phoneNumber;
+    if (!customerPhone) {
+      return NextResponse.json({ error: 'Enter a valid Indian customer mobile number.' }, { status: 400 });
+    }
 
     if (!Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
@@ -208,26 +233,61 @@ export async function POST(req: NextRequest) {
       seenItemKeys.add(itemKey);
 
       const productRef = adminDb.collection('products').doc(item.productId);
-      const productSnap = await productRef.get();
+      const [productSnap, privateProductSnap] = await Promise.all([
+        productRef.get(),
+        adminDb.collection('productPrivate').doc(item.productId).get(),
+      ]);
+      const productData = productSnap.data();
+      const privateProduct = privateProductSnap.data();
+      const privatePackageDimensions = privateProduct?.packageDimensions;
+      const trustedProductData = productData ? { ...productData } : undefined;
+      if (trustedProductData) {
+        // Package measurements are authoritative only from the protected productPrivate record.
+        delete trustedProductData.packageDimensions;
+        if (privatePackageDimensions !== undefined) trustedProductData.packageDimensions = privatePackageDimensions;
+        const assignedProfileId = privateProduct?.packagingProfileId;
+        if (typeof assignedProfileId === 'string') {
+          // An explicit profile assignment supersedes legacy dimensions. Invalid or inactive
+          // profiles are omitted so the paid historical order remains readable but shipment
+          // readiness will require an admin to correct the product before a new order uses it.
+          delete trustedProductData.packageDimensions;
+          const profileSnap = await adminDb.collection('packagingProfiles').doc(assignedProfileId).get();
+          const profile = profileSnap.exists ? parsePackagingProfile(assignedProfileId, profileSnap.data()) : null;
+          if (profile?.isActive) {
+            const profileSnapshot = createPackagingProfileSnapshot(profile, privateProduct?.productWeightKg, new Date().toISOString());
+            if (profileSnapshot) trustedProductData.packagingProfileSnapshot = profileSnapshot;
+          }
+        }
+      }
 
-      const validationRes = validatePurchasableProduct(productSnap.data(), item);
+      const validationRes = validatePurchasableProduct(trustedProductData, item);
       if (!validationRes.isValid || !validationRes.verifiedItem) {
         return NextResponse.json(
           { error: validationRes.error || 'Product validation failed.' },
           { status: 400 }
         );
       }
+      if (!validationRes.verifiedItem.packagingProfileSnapshot) {
+        return NextResponse.json({ error: 'Every product needs a valid packaging profile before checkout.' }, { status: 422 });
+      }
 
       const verified = validationRes.verifiedItem;
       sellerIdsSet.add(verified.sellerId);
       verifiedOrderItems.push(verified);
     }
-    let subtotal: number;
-    try {
-      subtotal = calculateItemsSubtotal(verifiedOrderItems);
-    } catch {
-      return NextResponse.json({ error: 'The order total exceeds the supported currency precision.' }, { status: 400 });
+    // Stable identifiers are server-generated only after authoritative product validation.
+    const orderItemsWithIds = prepareNewOrderItems(verifiedOrderItems);
+    if (typeof shippingQuoteId !== 'string' || !/^[0-9a-f-]{36}$/i.test(shippingQuoteId)) {
+      return NextResponse.json({ error: 'A valid shipping estimate is required before payment.' }, { status: 400 });
     }
+    const shippingQuoteRef = adminDb.collection('shippingQuotes').doc(shippingQuoteId);
+    const shippingQuoteConsumptionRef = adminDb.collection('shippingQuoteConsumptions').doc(shippingQuoteId);
+    const shippingQuoteContextRef = adminDb.collection('shippingQuoteContexts')
+      .doc(createShippingQuoteContextId(customerId));
+    const supplierIds = Array.from(new Set(verifiedOrderItems.map((item) => item.sellerId)));
+    const pickupMappingRefs = supplierIds.map((id) => adminDb.collection('supplierPickupMappings').doc(id));
+    const supplierRefs = supplierIds.map((id) => adminDb.collection('sellers').doc(id));
+    const supplierUserRefs = supplierIds.map((id) => adminDb.collection('users').doc(id));
 
     // 3. Resolve the unique normalized Firestore definition. Its authoritative
     // terms and usage counter are re-read and validated in the order transaction.
@@ -264,8 +324,7 @@ export async function POST(req: NextRequest) {
     }
 
     // 4. Determine initial statuses based on payment method
-    const isCod = paymentMethod === 'cod';
-    const orderStatus: OrderStatus = isCod ? 'confirmed' : 'pending';
+    const orderStatus: OrderStatus = 'pending';
     const paymentStatus: PaymentStatus = 'pending';
 
     const orderNumber = generateOrderNumber();
@@ -278,17 +337,16 @@ export async function POST(req: NextRequest) {
 
     const initialTimeline = [
       {
-        status: isCod ? 'confirmed' : 'pending',
+        status: 'pending',
         timestamp: now,
-        note: isCod
-          ? 'Order placed with Cash on Delivery payment option.'
-          : 'Order placed, awaiting digital payment completion.',
+        note: 'Order placed, awaiting verified Razorpay payment.',
         updatedBy: customerId,
       },
     ];
 
     const orderDocRef = adminDb.collection('orders').doc();
     const checkoutFingerprint = createHash('sha256').update(JSON.stringify({
+      shippingQuoteId,
       items: verifiedOrderItems.map((item) => [item.productId, item.variantSku || '', item.quantity]),
       address: {
         addressLine1: cleanShippingAddress.addressLine1,
@@ -305,10 +363,16 @@ export async function POST(req: NextRequest) {
     // 5. Batch write: save order, atomically verify and deduct stock, and empty user's cart
     const cartRef = adminDb.collection('carts').doc(customerId);
     const transactionResult = await adminDb.runTransaction(async (transaction) => {
-      const [existingRequest, activeAttempt, checkoutCoordination] = await Promise.all([
+      const [existingRequest, activeAttempt, checkoutCoordination, shippingQuoteSnap, quoteConsumptionSnap, shippingQuoteContextSnap, pickupMappingSnaps, supplierSnaps, supplierUserSnaps] = await Promise.all([
         transaction.get(checkoutRequestRef),
         transaction.get(activeAttemptRef),
         transaction.get(checkoutCoordinationRef),
+        transaction.get(shippingQuoteRef),
+        transaction.get(shippingQuoteConsumptionRef),
+        transaction.get(shippingQuoteContextRef),
+        Promise.all(pickupMappingRefs.map((ref) => transaction.get(ref))),
+        Promise.all(supplierRefs.map((ref) => transaction.get(ref))),
+        Promise.all(supplierUserRefs.map((ref) => transaction.get(ref))),
       ]);
       if (existingRequest.exists) {
         const prior = existingRequest.data() as {
@@ -338,6 +402,9 @@ export async function POST(req: NextRequest) {
       if (coordinated?.fingerprint === checkoutFingerprint &&
           isCheckoutCoordinationFresh(coordinated.createdAt, Date.now(), CHECKOUT_DEDUPE_WINDOW_MS) &&
           typeof coordinated.orderId === 'string') {
+        if (quoteConsumptionSnap.exists) {
+          return { blocked: true, orderId: coordinated.orderId as string };
+        }
         const coordinatedOrderRef = adminDb.collection('orders').doc(coordinated.orderId);
         const coordinatedOrderSnap = await transaction.get(coordinatedOrderRef);
         const coordinatedOrder = coordinatedOrderSnap.data();
@@ -372,6 +439,67 @@ export async function POST(req: NextRequest) {
           : { blocked: true, orderId: typeof activeOrderId === 'string' ? activeOrderId : undefined };
       }
 
+      const quote = shippingQuoteSnap.data() as Record<string, unknown> | undefined;
+      if (!isShippingQuoteValidForCheckout({
+        quote,
+        quoteExists: shippingQuoteSnap.exists,
+        quoteId: shippingQuoteId,
+        userId: customerId,
+        addressId: cleanShippingAddress.id,
+        cartFingerprint: createShippingCartFingerprint(verifiedOrderItems),
+        addressFingerprint: createShippingAddressFingerprint(cleanShippingAddress),
+      })) {
+        return { failed: true, error: 'The shipping estimate expired or no longer matches your cart or address. Request a new estimate and review the updated total.', status: 409 };
+      }
+      const validQuote = quote as Record<string, unknown>;
+      const shippingFee = validQuote.totalShippingAmount as number;
+      const quoteContext = shippingQuoteContextSnap.data();
+      if (!shippingQuoteContextSnap.exists || quoteContext?.userId !== customerId ||
+          quoteContext?.addressId !== cleanShippingAddress.id || quoteContext?.latestQuoteId !== shippingQuoteId ||
+          quoteContext?.cartFingerprint !== validQuote.cartFingerprint ||
+          quoteContext?.addressFingerprint !== validQuote.addressFingerprint ||
+          quoteContext?.latestAmountPaise !== rupeesToPaise(shippingFee)) {
+        return { failed: true, error: 'This shipping estimate has been replaced or is no longer current. Request and review a fresh estimate.', status: 409 };
+      }
+      if (quoteContext?.acknowledgementPending === true && quoteContext?.acknowledgedQuoteId !== shippingQuoteId) {
+        return { failed: true, error: 'Please acknowledge the current shipping estimate before placing the order.', status: 409 };
+      }
+      if (!isShippingQuoteAcknowledgementValid(validQuote, customerId)) {
+        return { failed: true, error: 'Please acknowledge the current shipping estimate before placing the order.', status: 409 };
+      }
+      const supplierGroups = Array.isArray(validQuote.supplierGroups) ? validQuote.supplierGroups as Array<Record<string, unknown>> : [];
+      for (let index = 0; index < supplierIds.length; index += 1) {
+        const mappingSnap = pickupMappingSnaps[index];
+        const sellerSnap = supplierSnaps[index];
+        const supplierUserSnap = supplierUserSnaps[index];
+        const mapping = mappingSnap.exists ? { id: mappingSnap.id, ...mappingSnap.data() } as SupplierPickupMapping : null;
+        const group = supplierGroups.find((entry) => entry.supplierId === supplierIds[index]);
+        if (!sellerSnap.exists || sellerSnap.data()?.status !== 'approved' ||
+            !supplierUserSnap.exists || supplierUserSnap.data()?.status !== 'active' || supplierUserSnap.data()?.role !== 'seller' ||
+            !mapping || mapping.status !== 'active' || !mapping.shiprocketVerifiedAt || !group ||
+            group.pickupMappingId !== mapping.id || group.pickupMappingVersion !== createPickupMappingRateSnapshot(mapping).configurationVersion ||
+            group.pickupMappingUpdatedAt !== mapping.updatedAt ||
+            group.pickupMappingFingerprint !== createPickupMappingRateSnapshot(mapping).fingerprint ||
+            group.pickupLocationId !== mapping.pickupLocationId || group.pickupLocationName !== mapping.pickupLocationName ||
+            group.pickupPin !== mapping.addressSnapshot.postalCode) {
+          return { failed: true, error: 'A supplier pickup configuration changed or is no longer approved. Request a fresh shipping estimate.', status: 409 };
+        }
+      }
+      if (quoteConsumptionSnap.exists) {
+        return { failed: true, error: 'This shipping estimate has already been used. Request a new estimate before placing another order.', status: 409 };
+      }
+      const acceptedShippingQuoteSnapshot = {
+        quoteId: shippingQuoteId,
+        currency: 'INR' as const,
+        totalShippingAmount: shippingFee as number,
+        createdAt: validQuote.createdAt as string,
+        expiresAt: validQuote.expiresAt as string,
+        acceptedAt: now,
+        destinationPin: validQuote.destinationPin as string,
+        cartFingerprint: validQuote.cartFingerprint as string,
+        addressFingerprint: validQuote.addressFingerprint as string,
+      };
+
       // Group items by productId so multiple items for the same product (e.g. variants) are verified & updated safely
       const itemsByProductId = new Map<string, Array<{ variantSku?: string; quantity: number }>>();
       for (const item of verifiedOrderItems) {
@@ -383,6 +511,60 @@ export async function POST(req: NextRequest) {
       const uniqueProductIds = Array.from(itemsByProductId.keys());
       const productRefs = uniqueProductIds.map((id) => adminDb.collection('products').doc(id));
       const productSnaps = await Promise.all(productRefs.map((ref) => transaction.get(ref)));
+      const privateProductRefs = uniqueProductIds.map((id) => adminDb.collection('productPrivate').doc(id));
+      const privateProductSnaps = await Promise.all(privateProductRefs.map((ref) => transaction.get(ref)));
+      const profileIds = privateProductSnaps.map((snapshot) => snapshot.data()?.packagingProfileId);
+      if (profileIds.some((id) => !isPackagingProfileId(id))) {
+        return { failed: true, error: 'A product packaging assignment changed. Request a new shipping estimate before checkout.', status: 409 };
+      }
+      const profileRefs = profileIds.map((id) => adminDb.collection('packagingProfiles').doc(id as string));
+      const profileSnaps = await Promise.all(profileRefs.map((ref) => transaction.get(ref)));
+      const productIndex = new Map(uniqueProductIds.map((id, index) => [id, index]));
+      const preparedItems = new Map(orderItemsWithIds.map((item) => [`${item.productId}::${item.variantSku || ''}`, item]));
+      const transactionVerifiedItems: OrderItem[] = [];
+      for (const item of verifiedOrderItems) {
+        const index = productIndex.get(item.productId);
+        if (index === undefined || !productSnaps[index].exists || !profileSnaps[index].exists) {
+          return { failed: true, error: 'A product or packaging profile changed. Request a new shipping estimate before checkout.', status: 409 };
+        }
+        const privateProduct = privateProductSnaps[index].data();
+        const profileId = profileIds[index] as string;
+        const profile = parsePackagingProfile(profileId, profileSnaps[index].data());
+        if (!profile?.isActive) {
+          return { failed: true, error: 'A product packaging profile is inactive or unconfigured. Request a new shipping estimate after it is corrected.', status: 409 };
+        }
+        const profileSnapshot = createPackagingProfileSnapshot(profile, privateProduct?.productWeightKg, now);
+        if (!profileSnapshot) {
+          return { failed: true, error: 'Product package information changed. Request a new shipping estimate before checkout.', status: 409 };
+        }
+        const currentProduct = { ...productSnaps[index].data(), packagingProfileSnapshot: profileSnapshot };
+        const validation = validatePurchasableProduct(currentProduct, {
+          productId: item.productId,
+          variantSku: item.variantSku,
+          quantity: item.quantity,
+        });
+        if (!validation.isValid || !validation.verifiedItem) {
+          const message = validation.error || 'A product changed. Refresh checkout before placing your order.';
+          const status = /insufficient stock|currently unavailable/i.test(message) ? 400 : 409;
+          return { failed: true, error: message, status };
+        }
+        const preparedItem = preparedItems.get(`${item.productId}::${item.variantSku || ''}`);
+        if (!preparedItem) return { failed: true, error: 'Order items changed during checkout. Refresh and try again.', status: 409 };
+        transactionVerifiedItems.push({
+          ...validation.verifiedItem,
+          itemId: preparedItem.itemId,
+          fulfillmentStatus: preparedItem.fulfillmentStatus,
+        });
+      }
+      if (validQuote.cartFingerprint !== createShippingCartFingerprint(transactionVerifiedItems)) {
+        return { failed: true, error: 'Product price or packaging changed after the shipping estimate. Request and review a new estimate.', status: 409 };
+      }
+      let transactionSubtotal: number;
+      try {
+        transactionSubtotal = calculateItemsSubtotal(transactionVerifiedItems);
+      } catch {
+        return { failed: true, error: 'The order total exceeds the supported currency precision.', status: 400 };
+      }
       const couponSnap = couponRef ? await transaction.get(couponRef) : null;
 
       const pendingStockUpdates: Array<{ ref: DocumentReference; payload: Record<string, unknown> }> = [];
@@ -420,7 +602,13 @@ export async function POST(req: NextRequest) {
         currentCouponRule = couponValidation.couponRule;
       }
 
-      const { pricing, appliedCoupon } = calculateAuthoritativePricing(subtotal, currentCouponRule);
+      let pricing: OrderPricing;
+      let appliedCoupon: { code: string; discountValue: number } | undefined;
+      try {
+        ({ pricing, appliedCoupon } = calculateAuthoritativePricing(transactionSubtotal, currentCouponRule, shippingFee as number));
+      } catch {
+        return { failed: true, error: 'The shipping estimate could not be applied to this order total.', status: 400 };
+      }
       const totalAmount = pricing.totalAmount;
       let couponUsageRef: DocumentReference | null = null;
       let couponReservationRef: DocumentReference | null = null;
@@ -517,16 +705,18 @@ export async function POST(req: NextRequest) {
       }
       const orderRecord: Omit<Order, 'id'> = {
         orderNumber,
+        supplierEarningsPolicyVersion: SUPPLIER_EARNINGS_POLICY_VERSION,
         customerId,
         customerDetails: {
           name: customerDetails.name,
           email: customerDetails.email,
-          phone: customerDetails.phone || cleanShippingAddress.phoneNumber,
+          phone: customerPhone,
         },
         shippingAddress: cleanShippingAddress,
-        items: verifiedOrderItems,
+        items: transactionVerifiedItems,
         sellerIds: Array.from(sellerIdsSet),
         pricing,
+        shippingQuoteSnapshot: acceptedShippingQuoteSnapshot,
         ...(appliedCoupon && couponRef && currentCouponRule ? {
           couponApplied: {
             couponId: couponRef.id,
@@ -550,6 +740,10 @@ export async function POST(req: NextRequest) {
           },
         } : {}),
         payment,
+        checkoutAcknowledgement: {
+          termsVersion: CURRENT_POLICY_VERSIONS.terms,
+          acceptedAt: FieldValue.serverTimestamp(),
+        },
         orderStatus,
         statusTimeline: initialTimeline,
         createdAt: now,
@@ -557,15 +751,52 @@ export async function POST(req: NextRequest) {
       };
 
       transaction.set(orderDocRef, orderRecord);
-      if (!isCod) {
-        transaction.set(activeAttemptRef, {
-          userId: customerId,
+      for (const item of transactionVerifiedItems) {
+        const productIndexForFinance = productIndex.get(item.productId);
+        const privateProduct = productIndexForFinance === undefined ? undefined : privateProductSnaps[productIndexForFinance].data();
+        let wholesaleUnitAmountPaise: number | null = null;
+        let reviewReason = 'order_time_wholesale_amount_missing';
+        if (typeof privateProduct?.costPerItem === 'number' && Number.isFinite(privateProduct.costPerItem) && privateProduct.costPerItem > 0) {
+          try {
+            const amount = rupeesToPaise(privateProduct.costPerItem);
+            if (Number.isSafeInteger(amount) && amount > 0) {
+              wholesaleUnitAmountPaise = amount;
+              reviewReason = 'commission_and_accounting_amount_requires_manual_review';
+            }
+          } catch {
+            reviewReason = 'order_time_wholesale_amount_invalid';
+          }
+        }
+        const financeSnapshotId = supplierFinanceSnapshotId(orderDocRef.id, item.itemId!);
+        transaction.create(adminDb.collection('orderItemFinanceSnapshots').doc(financeSnapshotId), {
+          schemaVersion: 1,
           orderId: orderDocRef.id,
-          orderNumber,
-          createdAt: now,
-          updatedAt: now,
+          itemId: item.itemId,
+          productId: item.productId,
+          variantSku: item.variantSku || null,
+          supplierId: item.sellerId,
+          quantity: item.quantity,
+          currency: 'INR',
+          wholesaleUnitAmountPaise,
+          state: wholesaleUnitAmountPaise === null ? 'financial_review_required' : 'source_snapshot_recorded',
+          reviewReason,
+          createdAt: FieldValue.serverTimestamp(),
         });
       }
+      transaction.create(shippingQuoteConsumptionRef, {
+        quoteId: shippingQuoteId,
+        userId: customerId,
+        orderId: orderDocRef.id,
+        orderNumber,
+        consumedAt: now,
+      });
+      transaction.set(activeAttemptRef, {
+        userId: customerId,
+        orderId: orderDocRef.id,
+        orderNumber,
+        createdAt: now,
+        updatedAt: now,
+      });
       transaction.set(checkoutRequestRef, {
         orderId: orderDocRef.id,
         orderNumber,
@@ -604,8 +835,8 @@ export async function POST(req: NextRequest) {
           orderId: orderDocRef.id,
           couponId: couponRef.id,
           customerId,
-          paymentMethod: isCod ? 'cod' : 'razorpay',
-          state: isCod ? 'awaiting_delivery' : 'reserved',
+          paymentMethod: 'razorpay',
+          state: 'reserved',
           createdAt: now,
           updatedAt: now,
         });
@@ -645,9 +876,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: 'Coupon usage could not be verified. Please retry or contact support.' }, { status: 503 });
         }
       return NextResponse.json({
-        error: transactionResult.paymentMethod === 'cod'
-          ? 'This checkout was already submitted with Cash on Delivery. Review that order before trying another payment method.'
-          : 'An earlier online payment needs a status check before starting another checkout.',
+        error: 'An earlier online payment needs a status check before starting another checkout.',
         activeOrderId: transactionResult.orderId || null,
       }, { status: 409 });
     }
@@ -665,6 +894,7 @@ export async function POST(req: NextRequest) {
 
     if (transactionResult.duplicate) {
       const existingOrder = await adminDb.collection('orders').doc(transactionResult.orderId).get();
+      try { await notifyOrderPlaced(transactionResult.orderId); } catch { /* Order state remains authoritative if notification storage is unavailable. */ }
       return NextResponse.json({
         success: true,
         orderId: transactionResult.orderId,
@@ -676,32 +906,8 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 6. Create in-app notifications for customer and sellers
-    try {
-      await adminDb.collection('notifications').add({
-        userId: customerId,
-        title: `Order Confirmed: #${orderNumber}`,
-        message: `Your artisanal order #${orderNumber} for ₹${transactionResult.totalAmount.toLocaleString('en-IN')} has been placed successfully.`,
-        type: 'order',
-        link: `/account/orders/${orderDocRef.id}`,
-        read: false,
-        createdAt: now,
-      });
-
-      for (const sId of Array.from(sellerIdsSet)) {
-        await adminDb.collection('notifications').add({
-          userId: sId,
-          title: 'New Order Received',
-          message: `Order #${orderNumber} has been placed with items from your catalog.`,
-          type: 'order',
-          link: `/seller/orders/${orderDocRef.id}`,
-          read: false,
-          createdAt: now,
-        });
-      }
-    } catch (notifErr) {
-      console.warn('Failed dispatching order notifications:', notifErr);
-    }
+    // The persisted order is the source of truth; notification/outbox IDs are deterministic.
+    try { await notifyOrderPlaced(orderDocRef.id); } catch { /* Do not fail a committed order because notification delivery is unavailable. */ }
 
     return NextResponse.json({
       success: true,

@@ -3,6 +3,7 @@ import { adminDb } from '@/lib/firebase/admin';
 import { requireServerRole } from '@/lib/firebase/server-auth';
 import type { Product, ProductImage, ProductStatus } from '@/types';
 import { revalidatePath } from 'next/cache';
+import { validateProductPackagingAssignment } from '@/lib/products/packaging-profiles';
 
 export async function POST(req: NextRequest) {
   try {
@@ -17,6 +18,18 @@ export async function POST(req: NextRequest) {
     const stock = Number(body.stock);
     const allowedStatuses: ProductStatus[] = ['active', 'draft', 'out_of_stock', 'archived'];
     const images = Array.isArray(body.images) ? body.images as ProductImage[] : [];
+    if (body.packageDimensions !== undefined) {
+      return NextResponse.json({ error: 'Use a centrally configured packaging profile; product dimensions cannot be submitted directly.' }, { status: 400 });
+    }
+    const profileId = body.packagingProfileId;
+    const profileSnap = typeof profileId === 'string'
+      ? await adminDb.collection('packagingProfiles').doc(profileId).get()
+      : null;
+    const packageAssignment = validateProductPackagingAssignment({
+      packagingProfileId: profileId,
+      productWeightKg: body.productWeightKg,
+    }, profileSnap?.data());
+    if (!packageAssignment.valid) return NextResponse.json({ error: packageAssignment.error }, { status: 400 });
 
     if (!title || !slug || !Number.isFinite(price) || price <= 0 || !body.categoryId || images.length === 0) {
       return NextResponse.json({ error: 'Title, URL slug, valid price, category, and at least one image are required' }, { status: 400 });
@@ -48,6 +61,7 @@ export async function POST(req: NextRequest) {
       price,
       ...(Number(body.compareAtPrice) > 0 ? { compareAtPrice: Number(body.compareAtPrice) } : {}),
       ...(Number(body.costPerItem) >= 0 && body.costPerItem !== '' ? { costPerItem: Number(body.costPerItem) } : {}),
+      ...(packageAssignment.assignment || {}),
       sku: typeof body.sku === 'string' && body.sku.trim() ? body.sku.trim() : `SKU-${Date.now().toString().slice(-6)}`,
       stock,
       lowStockThreshold: Number.isInteger(Number(body.lowStockThreshold)) && Number(body.lowStockThreshold) > 0 ? Number(body.lowStockThreshold) : 3,
@@ -63,11 +77,15 @@ export async function POST(req: NextRequest) {
       createdAt: now,
       updatedAt: now,
     };
-    const { costPerItem, ...publicProduct } = product;
+    const { costPerItem, packagingProfileId, productWeightKg, ...publicProduct } = product;
     const productBatch = adminDb.batch();
     productBatch.set(ref, publicProduct);
-    if (costPerItem !== undefined) {
-      productBatch.set(adminDb.collection('productPrivate').doc(ref.id), { costPerItem });
+    if (costPerItem !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+      productBatch.set(adminDb.collection('productPrivate').doc(ref.id), {
+        ...(costPerItem !== undefined ? { costPerItem } : {}),
+        ...(packagingProfileId ? { packagingProfileId } : {}),
+        ...(productWeightKg !== undefined ? { productWeightKg } : {}),
+      });
     }
     await productBatch.commit();
     revalidatePath('/', 'page');

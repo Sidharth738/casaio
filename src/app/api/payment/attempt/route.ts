@@ -9,7 +9,13 @@ import {
   configureRazorpayTimeout,
   getCaptureReconciliationReason,
   getActivePaymentAttemptRef,
+  getCheckoutLaunchClaimRef,
 } from '@/lib/payment/attempts';
+import {
+  buildPaymentObservedClaimUpdate,
+  isCheckoutLaunchBlocking,
+  type CheckoutLaunchClaim,
+} from '@/lib/payment/checkout-launch-claim-state';
 import { getRazorpayConfiguration } from '@/lib/payment/razorpay-config';
 import { rupeesToPaise } from '@/lib/orders/money';
 import { stageOnlineReservationConsumed } from '@/lib/coupons/user-usage';
@@ -36,9 +42,8 @@ function isUnresolvedPaymentOrder(order: RecoverablePaymentOrder | undefined, us
   if (!order || order.customerId !== userId || order.payment?.method !== 'razorpay') return false;
   const status = order.payment?.status;
   const wasCancelled = order.orderStatus === 'cancelled' || order.cancellationStatus === 'completed';
-  return status === 'pending' || status === 'authorized' ||
-    (status === 'captured' && (Boolean(order.payment?.reconciliationRequired) || wasCancelled)) ||
-    (status === 'failed' && (Boolean(order.payment?.failureFinalizedAt) || wasCancelled));
+  return status === 'pending' || status === 'authorized' || status === 'failed' ||
+    (status === 'captured' && (Boolean(order.payment?.reconciliationRequired) || wasCancelled));
 }
 
 export async function GET(request: NextRequest) {
@@ -119,9 +124,14 @@ export async function GET(request: NextRequest) {
     }
 
     const orderRef = adminDb.collection('orders').doc(lock.orderId);
-    const orderSnap = await orderRef.get();
+    const [orderSnap, launchClaimSnap] = await Promise.all([
+      orderRef.get(),
+      getCheckoutLaunchClaimRef(lock.orderId).get(),
+    ]);
     failureCategory = 'unexpected_internal_error';
     const order = orderSnap.data();
+    const launchClaim = launchClaimSnap.data() as Partial<CheckoutLaunchClaim> | undefined;
+    const launchClaimBlocking = isCheckoutLaunchBlocking(launchClaim);
     if (!orderSnap.exists || order?.customerId !== user.uid || order.payment?.method !== 'razorpay') {
       return json({ active: true, status: 'unknown', retryAvailable: false });
     }
@@ -130,6 +140,7 @@ export async function GET(request: NextRequest) {
       active: true,
       status,
       retryAvailable,
+      launchClaimState: launchClaim?.state || null,
       orderId: lock.orderId,
       orderNumber: order.orderNumber,
     });
@@ -169,11 +180,11 @@ export async function GET(request: NextRequest) {
     const configuration = getRazorpayConfiguration();
     failureCategory = 'unexpected_internal_error';
     if (!razorpayOrderId) {
-      return activeReply('pending', Boolean(razorpayOrderId));
+      return activeReply('pending', !launchClaimBlocking);
     }
     if (razorpayOrderId.startsWith('order_sim_')) {
       return configuration.mode === 'simulation'
-        ? activeReply('pending', true)
+        ? activeReply('pending', !launchClaimBlocking)
         : activeReply('unknown');
     }
     if (configuration.mode === 'simulation') {
@@ -207,9 +218,11 @@ export async function GET(request: NextRequest) {
       const now = new Date().toISOString();
       failureCategory = 'firestore_transaction_failure';
       const result = await adminDb.runTransaction(async (transaction) => {
-        const [currentOrderSnap, currentLockSnap] = await Promise.all([
+        const claimRef = getCheckoutLaunchClaimRef(orderRef.id);
+        const [currentOrderSnap, currentLockSnap, currentClaimSnap] = await Promise.all([
           transaction.get(orderRef),
           transaction.get(lockRef),
+          transaction.get(claimRef),
         ]);
         const currentOrder = currentOrderSnap.data();
         if (!currentOrder || currentOrder.customerId !== user.uid ||
@@ -217,6 +230,10 @@ export async function GET(request: NextRequest) {
             currentOrder.payment?.razorpayOrderId !== razorpayOrderId) return 'conflict';
         if (currentOrder.payment?.status === 'captured') {
           await stageOnlineReservationConsumed(transaction, adminDb, currentOrder, orderRef.id, now);
+          const claimUpdate = currentClaimSnap.exists
+            ? buildPaymentObservedClaimUpdate(currentClaimSnap.data(), razorpayOrderId, captured.id, now)
+            : undefined;
+          if (claimUpdate) transaction.update(claimRef, claimUpdate);
           if (currentOrder.payment?.razorpayPaymentId === captured.id) {
             if (currentLockSnap.data()?.orderId === lock.orderId) transaction.delete(lockRef);
             return 'already-captured';
@@ -237,6 +254,10 @@ export async function GET(request: NextRequest) {
         const reconciliationReason = getCaptureReconciliationReason(currentOrder, captured.id);
         const reconciliationRequired = currentNeedsReconciliation || Boolean(reconciliationReason) || otherAuthorizedIds.length > 0;
         await stageOnlineReservationConsumed(transaction, adminDb, currentOrder, orderRef.id, now);
+        const claimUpdate = currentClaimSnap.exists
+          ? buildPaymentObservedClaimUpdate(currentClaimSnap.data(), razorpayOrderId, captured.id, now)
+          : undefined;
+        if (claimUpdate) transaction.update(claimRef, claimUpdate);
         transaction.update(orderRef, {
           'payment.status': 'captured',
           'payment.razorpayPaymentId': captured.id,
@@ -278,12 +299,20 @@ export async function GET(request: NextRequest) {
       const authorizedIds = authorizedPayments.map((payment) => payment.id).filter((id): id is string => Boolean(id));
       failureCategory = 'firestore_transaction_failure';
       await adminDb.runTransaction(async (transaction) => {
-        const snapshot = await transaction.get(orderRef);
+        const claimRef = getCheckoutLaunchClaimRef(orderRef.id);
+        const [snapshot, claimSnap] = await Promise.all([
+          transaction.get(orderRef), transaction.get(claimRef),
+        ]);
         const currentOrder = snapshot.data();
         const currentNeedsReconciliation = currentOrder?.payment?.status === 'failed' || Boolean(currentOrder?.payment?.failureFinalizedAt) ||
           currentOrder?.orderStatus === 'cancelled' || currentOrder?.cancellationStatus === 'completed';
         if (currentOrder && (currentOrder.payment?.status === 'pending' || currentOrder.payment?.status === 'authorized' || currentNeedsReconciliation) &&
           currentOrder.payment.razorpayOrderId === razorpayOrderId) {
+          const firstAuthorizedId = authorizedIds[0];
+          const claimUpdate = claimSnap.exists && firstAuthorizedId
+            ? buildPaymentObservedClaimUpdate(claimSnap.data(), razorpayOrderId, firstAuthorizedId, new Date().toISOString())
+            : undefined;
+          if (claimUpdate) transaction.update(claimRef, claimUpdate);
           const isLegacy = currentOrder.payment?.status === 'failed' || Boolean(currentOrder.payment?.failureFinalizedAt) ||
             currentOrder.orderStatus === 'cancelled' || currentOrder.cancellationStatus === 'completed';
           const previouslyAuthorizedId = currentOrder.payment?.razorpayAuthorizedPaymentId;
@@ -324,10 +353,12 @@ export async function GET(request: NextRequest) {
     }
     if (providerOrder.status === 'attempted' && paymentList.items.length > 0 &&
         paymentList.items.every((payment) => payment.status === 'failed')) {
-      return activeReply('failed');
+      // A failed payment is an attempt outcome, not a terminal Orders API state.
+      // Keep the order recoverable for late authorization/capture reconciliation.
+      return activeReply('pending');
     }
     if (!hasUnfinished && canRetryExistingOrder(providerOrder, paymentList.items)) {
-      return activeReply('pending', true);
+      return activeReply('pending', !launchClaimBlocking);
     }
     return activeReply('unknown');
   } catch {

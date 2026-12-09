@@ -6,6 +6,7 @@ import { UpdateProductSchema } from '@/lib/validators/product';
 import type { ProductStatus } from '@/types';
 import { getProductDeletionBlockReason } from '@/lib/products/deletion';
 import { FieldValue } from 'firebase-admin/firestore';
+import { validateProductPackagingAssignment } from '@/lib/products/packaging-profiles';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -30,6 +31,19 @@ export async function PUT(req: NextRequest, { params }: RouteContext) {
     const updates = parsed.data;
     const currentProduct = productSnap.data()!;
 
+    if (Object.prototype.hasOwnProperty.call(updates, 'packagingProfileId') ||
+        Object.prototype.hasOwnProperty.call(updates, 'productWeightKg')) {
+      const profileId = updates.packagingProfileId;
+      const profileSnap = typeof profileId === 'string'
+        ? await adminDb.collection('packagingProfiles').doc(profileId).get()
+        : null;
+      const assignment = validateProductPackagingAssignment({
+        packagingProfileId: profileId,
+        productWeightKg: updates.productWeightKg,
+      }, profileSnap?.data());
+      if (!assignment.valid) return NextResponse.json({ error: assignment.error }, { status: 400 });
+    }
+
     if (updates.slug && updates.slug !== currentProduct.slug) {
       const duplicate = await adminDb.collection('products').where('slug', '==', updates.slug).limit(2).get();
       if (duplicate.docs.some((doc) => doc.id !== id)) {
@@ -45,15 +59,19 @@ export async function PUT(req: NextRequest, { params }: RouteContext) {
       updates.categorySlug = categorySnap.data()?.slug || updates.categorySlug;
     }
 
-    const { costPerItem, ...publicUpdates } = updates;
+    const { costPerItem, packagingProfileId, productWeightKg, ...publicUpdates } = updates;
     const productBatch = adminDb.batch();
     productBatch.update(productRef, {
       ...publicUpdates,
       ...(costPerItem !== undefined ? { costPerItem: FieldValue.delete() } : {}),
       updatedAt: new Date().toISOString(),
     });
-    if (costPerItem !== undefined) {
-      productBatch.set(adminDb.collection('productPrivate').doc(id), { costPerItem }, { merge: true });
+    if (costPerItem !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+      productBatch.set(adminDb.collection('productPrivate').doc(id), {
+        ...(costPerItem !== undefined ? { costPerItem } : {}),
+        ...(packagingProfileId !== undefined ? { packagingProfileId: packagingProfileId === null ? FieldValue.delete() : packagingProfileId } : {}),
+        ...(productWeightKg !== undefined ? { productWeightKg: productWeightKg === null ? FieldValue.delete() : productWeightKg } : {}),
+      }, { merge: true });
     }
     await productBatch.commit();
     revalidatePath('/', 'page');

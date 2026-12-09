@@ -9,7 +9,7 @@ import { absoluteUrl, organizationJsonLd, SITE_DESCRIPTION, SITE_NAME, SITE_URL,
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: 'Casaio | Premium Curated Living & Artisan Dropshipping',
+    default: 'Premium Home Decor, Furniture & Lighting Online | Casaio',
     template: '%s | Casaio',
   },
   description: SITE_DESCRIPTION,
@@ -58,9 +58,6 @@ export const metadata: Metadata = {
     description: 'Elevate your sanctuary with timeless home furnishings and decor.',
     creator: SITE_NAME,
     images: [absoluteUrl('/casaio-logo.jpeg')],
-  },
-  alternates: {
-    canonical: '/',
   },
   icons: {
     icon: [{ url: '/casaio-logo.jpeg', type: 'image/jpeg' }],

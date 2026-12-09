@@ -4,6 +4,7 @@ import { requireServerRole } from '@/lib/firebase/server-auth';
 import type { Order } from '@/types';
 import { projectSellerOrders } from '@/lib/orders/seller-projection';
 import { mergeLegacyOrders } from '@/lib/orders/legacy-compatibility';
+import { isPaymentEligibleForSupplierFulfillment } from '@/lib/orders/fulfillment-validation';
 
 export async function GET(req: NextRequest) {
   try {
@@ -85,7 +86,8 @@ export async function GET(req: NextRequest) {
 
     // Project orders to seller-scoped views:
     // Strips other vendors' items, overall order pricing, coupon details, payment secrets, and unnecessary customer metadata.
-    const sellerOrders = projectSellerOrders(allOrders, effectiveSellerId);
+    const paidOrders = allOrders.filter((order) => isPaymentEligibleForSupplierFulfillment(order.payment));
+    const sellerOrders = projectSellerOrders(paidOrders, effectiveSellerId);
 
     return NextResponse.json({
       orders: sellerOrders,

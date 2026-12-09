@@ -1,9 +1,30 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
+
+    // Mirrors server-owned policy revisions on users/{uid}, keeping the
+    // seller path within Storage Rules' two Firestore-document lookup limit.
+    function hasCurrentPolicyAcceptance() {
+      return request.auth != null
+        ? hasUserProfileWithCurrentPolicyAcceptance(request.auth.uid)
+        : false;
+    }
+
+    function hasUserProfileWithCurrentPolicyAcceptance(userId) {
+      return firestore.exists(/databases/(default)/documents/users/$(userId))
+        ? profileHasCurrentPolicyAcceptance(userId)
+        : false;
+    }
+
+    function profileHasCurrentPolicyAcceptance(userId) {
+      let profile = firestore.get(/databases/(default)/documents/users/$(userId)).data;
+      let policyAcceptance = profile.get('policyAcceptance', {});
+      return policyAcceptance.get('termsVersion', '') == '2026-12-02' &&
+        policyAcceptance.get('privacyVersion', '') == '2026-12-02';
+    }
     
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null && hasCurrentPolicyAcceptance();
     }
     
     function isOwner(userId) {

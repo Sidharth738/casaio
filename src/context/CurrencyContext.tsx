@@ -4,8 +4,10 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import {
   BASE_CURRENCY,
   DEFAULT_REGION_CODE,
+  EXCHANGE_RATE_MAX_AGE_MS,
   getRegion,
   formatConvertedCurrency,
+  normalizeExchangeRateSnapshot,
   type RegionOption,
   type SupportedCurrency,
 } from '@/lib/currency';
@@ -19,6 +21,7 @@ interface CurrencyContextValue {
   rate: number;
   rateDate: string | null;
   isRateLoading: boolean;
+  isRateAvailable: boolean;
   setRegion: (code: string) => void;
   formatPrice: (amountInr: number) => string;
 }
@@ -49,17 +52,41 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   const [regionCode, setRegionCode] = useState<string>(DEFAULT_REGION_CODE);
   const [rates, setRates] = useState<Record<string, number>>({ [BASE_CURRENCY]: 1 });
   const [rateDate, setRateDate] = useState<string | null>(null);
+  const [hasRateSnapshot, setHasRateSnapshot] = useState(false);
   const [isRateLoading, setIsRateLoading] = useState(true);
 
   useEffect(() => {
+    let expiryTimer: number | undefined;
     fetch('/api/exchange-rates')
-      .then((response) => response.json())
-      .then((data: { rates?: Record<string, number>; asOf?: string | null }) => {
-        if (data.rates) setRates(data.rates);
-        setRateDate(data.asOf || null);
+      .then((response) => {
+        if (!response.ok) throw new Error('Exchange-rate request failed');
+        return response.json();
       })
-      .catch(() => {})
+      .then((data: unknown) => {
+        const snapshot = normalizeExchangeRateSnapshot(data);
+        setRates(snapshot.rates);
+        setRateDate(snapshot.asOf);
+        const hasForeignRates = Object.keys(snapshot.rates).length > 1;
+        setHasRateSnapshot(hasForeignRates);
+        if (hasForeignRates && data && typeof data === 'object' && 'fetchedAt' in data && typeof data.fetchedAt === 'string') {
+          const fetchedAt = Date.parse(data.fetchedAt);
+          const remainingFreshTime = EXCHANGE_RATE_MAX_AGE_MS - (Date.now() - fetchedAt);
+          expiryTimer = window.setTimeout(() => {
+            setRates({ [BASE_CURRENCY]: 1 });
+            setRateDate(null);
+            setHasRateSnapshot(false);
+          }, Math.max(0, remainingFreshTime + 1));
+        }
+      })
+      .catch(() => {
+        setRates({ [BASE_CURRENCY]: 1 });
+        setRateDate(null);
+        setHasRateSnapshot(false);
+      })
       .finally(() => setIsRateLoading(false));
+    return () => {
+      if (expiryTimer !== undefined) window.clearTimeout(expiryTimer);
+    };
   }, []);
 
   useEffect(() => {
@@ -77,7 +104,8 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
   }, [authLoading, user]);
 
   const region = getRegion(regionCode);
-  const rate = rates[region.currency] || 1;
+  const rate = rates[region.currency] ?? 0;
+  const isRateAvailable = region.currency === BASE_CURRENCY || (hasRateSnapshot && rate > 0);
 
   const setRegion = useCallback((code: string) => {
     const nextRegion = getRegion(code);
@@ -96,9 +124,10 @@ export function CurrencyProvider({ children }: { children: React.ReactNode }) {
     rate,
     rateDate,
     isRateLoading,
+    isRateAvailable,
     setRegion,
     formatPrice,
-  }), [formatPrice, isRateLoading, rate, rateDate, region, setRegion]);
+  }), [formatPrice, isRateAvailable, isRateLoading, rate, rateDate, region, setRegion]);
 
   return <CurrencyContext.Provider value={value}>{children}</CurrencyContext.Provider>;
 }

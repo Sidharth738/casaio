@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { consumeProductionRateLimit, consumeRateLimit } from './rate-limit.ts';
+import { acquireProductionConcurrencyLease, consumeProductionRateLimit, consumeRateLimit, releaseProductionConcurrencyLease } from './rate-limit.ts';
 
 test('rate limiter rejects requests after the configured quota', () => {
   const first = consumeRateLimit('test-key', 2, 1000, 1000);
@@ -86,4 +86,26 @@ test('production limiter fails closed for malformed, expired, and provider-error
     if (previous.url === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = previous.url;
     if (previous.token === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = previous.token;
   }
+});
+
+test('distributed concurrency lease acquires atomically and releases only for its token', async () => {
+  const env = { NODE_ENV: 'production', UPSTASH_REDIS_REST_URL: 'https://rate-limit.test', UPSTASH_REDIS_REST_TOKEN: 'test-token' };
+  const calls = [];
+  const fetchImpl = async (_url, init) => {
+    calls.push(init.body);
+    return new Response(JSON.stringify({ result: calls.length === 1 ? 'OK' : calls.length === 2 ? null : 1 }), { status: 200 });
+  };
+  assert.deepEqual(await acquireProductionConcurrencyLease('user-key', 'token-a', 125, env, fetchImpl), { acquired: true, available: true });
+  assert.deepEqual(await acquireProductionConcurrencyLease('user-key', 'token-b', 125, env, fetchImpl), { acquired: false, available: true });
+  assert.equal(await releaseProductionConcurrencyLease('user-key', 'token-a', env, fetchImpl), true);
+  assert.match(calls[0], /'NX'/);
+  assert.match(calls[2], /ARGV\[1\]/);
+});
+
+test('distributed concurrency lease fails closed when Upstash is unavailable in production', async () => {
+  const env = { NODE_ENV: 'production' };
+  const acquired = await acquireProductionConcurrencyLease('user-key', 'token-a', 125, env, async () => { throw new Error('offline'); });
+  const released = await releaseProductionConcurrencyLease('user-key', 'token-a', env, async () => { throw new Error('offline'); });
+  assert.deepEqual(acquired, { acquired: false, available: false });
+  assert.equal(released, false);
 });

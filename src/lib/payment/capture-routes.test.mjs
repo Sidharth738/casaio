@@ -1,10 +1,11 @@
 import test, { beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import Module from 'node:module';
 import { resolve } from 'node:path';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
 import { getCouponUserUsageKey } from '@/lib/coupons/user-usage';
+import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
 
 // Next resolves the server-only marker through its bundler. Point the unit-test
 // loader at Next's empty server marker so importing the real handlers stays local.
@@ -51,6 +52,7 @@ Module._load = function (request, ...args) {
 };
 const { POST: verifyPayment } = await import('@/app/api/payment/verify/route');
 const { POST: paymentWebhook } = await import('@/app/api/payment/webhook/route');
+const { POST: acknowledgeCheckoutDismissal } = await import('@/app/api/payment/launch-claim/dismiss/route');
 const { GET: checkPaymentAttempt } = await import('@/app/api/payment/attempt/route');
 const { GET: getOrderPaymentStatus } = await import('@/app/api/orders/[orderId]/payment-status/route');
 Module._resolveFilename = originalResolveFilename;
@@ -99,7 +101,7 @@ function initialOrder(overrides = {}) {
   };
 }
 
-function createHarness({ order = initialOrder(), activeAttempt = { orderId, userId }, missingActiveAttempt = false, capturePaymentId = paymentId, orders = [] } = {}) {
+function createHarness({ order = initialOrder(), activeAttempt = { orderId, userId }, missingActiveAttempt = false, capturePaymentId = paymentId, orders = [], launchClaim } = {}) {
   const couponId = order.couponApplied?.couponId;
   const usagePath = couponId ? `couponUserUsage/${getCouponUserUsageKey(couponId, userId)}` : null;
   const records = new Map([
@@ -107,6 +109,7 @@ function createHarness({ order = initialOrder(), activeAttempt = { orderId, user
     [`checkoutRequests/_active_razorpay_${userId}`, structuredClone(activeAttempt)],
     [`users/${userId}`, { role: 'customer', status: 'active' }],
     ['users/customer-other', { role: 'customer', status: 'active' }],
+    ...(launchClaim ? [[`paymentLaunchClaims/${orderId}`, structuredClone(launchClaim)]] : []),
     ...(usagePath ? [
       [usagePath, { state: 'ready', couponId, customerId: userId, occupiedCount: 1 }],
       [`${usagePath}/reservations/${orderId}`, {
@@ -150,7 +153,9 @@ function createHarness({ order = initialOrder(), activeAttempt = { orderId, user
   };
 
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: authenticatedUserId, email: 'customer@example.invalid' }));
-  mock.method(adminDb, 'collection', (collectionName) => ({
+  mock.method(adminDb, 'collection', (collectionName) => {
+    if (collectionName === 'policyAcceptances') return currentPolicyAcceptanceCollection();
+    return {
     doc: (id) => ref(`${collectionName}/${id}`),
     where: (field, _operator, value) => {
       const query = {
@@ -170,7 +175,8 @@ function createHarness({ order = initialOrder(), activeAttempt = { orderId, user
       };
       return query;
     },
-  }));
+    };
+  });
 
   mock.method(adminDb, 'runTransaction', (callback) => {
     const execution = queue.then(async () => {
@@ -186,6 +192,14 @@ function createHarness({ order = initialOrder(), activeAttempt = { orderId, user
           writeStarted = true;
           operations.push({ type: 'update', path: documentRef.path });
           writes.push(() => applyUpdate(documentRef.path, changes));
+        },
+        create: (documentRef, data) => {
+          writeStarted = true;
+          operations.push({ type: 'create', path: documentRef.path });
+          writes.push(() => {
+            if (records.has(documentRef.path)) throw new Error('Document already exists');
+            records.set(documentRef.path, structuredClone(data));
+          });
         },
         set: (documentRef, data, options = {}) => {
           writeStarted = true;
@@ -225,6 +239,13 @@ function orderPaymentStatusRequest() {
   };
 }
 
+function dismissalRequest(claimId) {
+  return {
+    cookies: { get: (name) => name === 'casaio_session' ? { value: 'fake-session' } : undefined },
+    json: async () => ({ orderId, claimId }),
+  };
+}
+
 function verificationRequest(body) {
   return {
     cookies: { get: (name) => name === 'casaio_session' ? { value: 'fake-session' } : undefined },
@@ -235,9 +256,10 @@ function verificationRequest(body) {
 function signedWebhook(body) {
   const rawBody = JSON.stringify(body);
   const signature = createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
+  const eventId = `evt_${createHash('sha256').update(rawBody).digest('hex').slice(0, 32)}`;
   return {
     text: async () => rawBody,
-    headers: { get: (name) => name === 'x-razorpay-signature' ? signature : null },
+    headers: { get: (name) => name.toLowerCase() === 'x-razorpay-signature' ? signature : name.toLowerCase() === 'x-razorpay-event-id' ? eventId : null },
   };
 }
 
@@ -319,10 +341,10 @@ test('additional captured payment is reported as reconciliation-required without
   assert.deepEqual(harness.order().payment.reconciliationPaymentIds, [paymentId]);
 });
 
-test('pending, failed, and reconciliation states never appear as a successful confirmation', async () => {
+test('pending, failed, and reconciliation states remain pending or review-required', async () => {
   for (const [payment, orderStatus, expected] of [
     [{ method: 'razorpay', status: 'pending', razorpayOrderId }, 'pending', 'pending'],
-    [{ method: 'razorpay', status: 'failed', razorpayOrderId }, 'pending', 'failed'],
+    [{ method: 'razorpay', status: 'failed', razorpayOrderId }, 'pending', 'pending'],
     [{ method: 'razorpay', status: 'captured', razorpayOrderId, reconciliationRequired: true }, 'pending', 'reconciliation_required'],
   ]) {
     createHarness({ order: initialOrder({ payment, orderStatus }) });
@@ -355,7 +377,7 @@ test('client verification persists a capture and clears its active attempt', asy
   assert.equal(harness.order().payment.status, 'captured');
   assert.equal(harness.order().payment.razorpayPaymentId, paymentId);
   assert.equal(harness.attempt(), undefined);
-  assert.deepEqual(harness.operations.map(({ type }) => type), ['get', 'get', 'update', 'delete']);
+  assert.deepEqual(harness.operations.map(({ type }) => type), ['get', 'get', 'get', 'update', 'delete']);
 });
 
 test('capture webhook persists a capture and clears its active attempt', async () => {
@@ -367,7 +389,11 @@ test('capture webhook persists a capture and clears its active attempt', async (
   assert.equal(harness.order().payment.razorpayPaymentId, paymentId);
   assert.equal(harness.attempt(), undefined);
   const transactionOps = harness.operations;
-  assert.deepEqual(transactionOps.map(({ type }) => type), ['get', 'get', 'update', 'delete']);
+  const orderRead = transactionOps.findIndex(({ type, path }) => type === 'get' && path === `orders/${orderId}`);
+  const orderWrite = transactionOps.findIndex(({ type, path }) => type === 'update' && path === `orders/${orderId}`);
+  const pointerDelete = transactionOps.findIndex(({ type, path }) => type === 'delete' && path === `checkoutRequests/_active_razorpay_${userId}`);
+  assert.ok(orderRead >= 0 && orderRead < orderWrite);
+  assert.ok(orderWrite < pointerDelete);
 });
 
 test('verification and webhook transition the same online slot to consumed without incrementing it twice', async () => {
@@ -475,7 +501,7 @@ test('payment attempt finds a persisted captured reconciliation case after refre
   assert.equal(harness.order().orderStatus, 'cancelled');
 });
 
-test('payment attempt reports a provider-confirmed failed payment without claiming capture', async () => {
+test('failed provider attempt remains pending and keeps the existing order recoverable', async () => {
   const harness = createHarness({ missingActiveAttempt: true });
   razorpayOrderOverride = { status: 'attempted', attempts: 1 };
   razorpayPaymentListOverride = [{
@@ -489,9 +515,96 @@ test('payment attempt reports a provider-confirmed failed payment without claimi
   const result = await response.json();
   assert.equal(response.status, 200);
   assert.equal(result.active, true);
-  assert.equal(result.status, 'failed');
+  assert.equal(result.status, 'pending');
+  assert.equal(result.retryAvailable, false);
   assert.equal(harness.order().payment.status, 'pending');
   assert.equal(harness.attempt().orderId, orderId);
+});
+
+test('refresh recovers a persisted failed-but-unresolved order and does not enable retry', async () => {
+  const harness = createHarness({
+    order: initialOrder({
+      payment: { method: 'razorpay', status: 'failed', razorpayOrderId, failureFinalizedAt: '2026-01-01T00:00:00.000Z' },
+    }),
+    missingActiveAttempt: true,
+  });
+  razorpayOrderOverride = { status: 'attempted', attempts: 1 };
+  razorpayPaymentListOverride = [{
+    id: 'pay-failed-local', order_id: razorpayOrderId, amount: 12500, currency: 'INR', status: 'failed',
+  }];
+
+  const response = await checkPaymentAttempt(orderPaymentStatusRequest());
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.active, true);
+  assert.equal(result.status, 'pending');
+  assert.equal(result.retryAvailable, false);
+  assert.equal(harness.attempt().orderId, orderId);
+  assert.equal(harness.order().payment.status, 'failed');
+});
+
+test('late authorization after Checkout dismissal is still reconciled on the same order', async () => {
+  const claimId = '11111111-1111-4111-8111-111111111111';
+  const harness = createHarness({
+    missingActiveAttempt: true,
+    launchClaim: {
+      userId, orderId, claimId, generation: 1, state: 'launch_authorized',
+      createdAt: new Date(0).toISOString(), razorpayOrderId,
+    },
+  });
+  const dismissal = await acknowledgeCheckoutDismissal(dismissalRequest(claimId));
+  assert.equal(dismissal.status, 200);
+  assert.equal((await dismissal.json()).released, false);
+  assert.equal(harness.records.get(`paymentLaunchClaims/${orderId}`).state, 'launch_authorized');
+  razorpayOrderOverride = { status: 'attempted', attempts: 1 };
+  razorpayPaymentListOverride = [{
+    id: 'pay-failed-local', order_id: razorpayOrderId, amount: 12500, currency: 'INR', status: 'failed',
+  }];
+  const refresh = await checkPaymentAttempt(orderPaymentStatusRequest());
+  assert.equal((await refresh.json()).status, 'pending');
+  assert.equal(harness.order().payment.status, 'pending');
+  assert.equal(harness.attempt().orderId, orderId);
+
+  const authorization = signedWebhook({
+    event: 'payment.authorized',
+    payload: { payment: { entity: {
+      id: 'pay-late-local', order_id: razorpayOrderId, amount: 12500, currency: 'INR', status: 'authorized',
+    } } },
+  });
+  const webhookResponse = await paymentWebhook(authorization);
+  assert.equal(webhookResponse.status, 200);
+  assert.equal(harness.order().payment.status, 'authorized');
+  assert.equal(harness.order().payment.razorpayOrderId, razorpayOrderId);
+  assert.equal(harness.attempt().orderId, orderId);
+  assert.equal(harness.records.get(`paymentLaunchClaims/${orderId}`).state, 'payment_observed');
+});
+
+test('late capture after Checkout dismissal is still reconciled on the same order', async () => {
+  const claimId = '22222222-2222-4222-8222-222222222222';
+  const harness = createHarness({
+    launchClaim: {
+      userId, orderId, claimId, generation: 1, state: 'launch_authorized',
+      createdAt: new Date(0).toISOString(), razorpayOrderId,
+    },
+  });
+  const dismissal = await acknowledgeCheckoutDismissal(dismissalRequest(claimId));
+  assert.equal(dismissal.status, 200);
+  assert.equal((await dismissal.json()).released, false);
+  assert.equal(harness.records.get(`paymentLaunchClaims/${orderId}`).state, 'launch_authorized');
+  razorpayOrderOverride = { status: 'attempted', attempts: 1 };
+  razorpayPaymentListOverride = [{
+    id: 'pay-failed-local', order_id: razorpayOrderId, amount: 12500, currency: 'INR', status: 'failed',
+  }];
+  const refresh = await checkPaymentAttempt(orderPaymentStatusRequest());
+  assert.equal((await refresh.json()).status, 'pending');
+  assert.equal(harness.order().payment.status, 'pending');
+
+  const webhookResponse = await paymentWebhook(signedWebhook(capturedWebhook()));
+  assert.equal(webhookResponse.status, 200);
+  assert.equal(harness.order().payment.status, 'captured');
+  assert.equal(harness.order().payment.razorpayOrderId, razorpayOrderId);
+  assert.equal(harness.attempt(), undefined);
+  assert.equal(harness.records.get(`paymentLaunchClaims/${orderId}`).state, 'payment_observed');
 });
 
 test('concurrent recovery requests converge on one recovered captured order', async () => {
@@ -538,7 +651,7 @@ test('payment attempt returns a safe correlated 503 and redacted Firestore categ
 });
 
 test('payment attempt classifies configuration and provider failures distinctly without exposing details', async () => {
-  createHarness();
+  const harness = createHarness();
   const logs = [];
   mock.method(console, 'error', (...args) => logs.push(args));
 
@@ -552,11 +665,34 @@ test('payment attempt classifies configuration and provider failures distinctly 
   razorpayStatusError = new Error('private credential-value pay_local-1');
   const providerResponse = await checkPaymentAttempt(orderPaymentStatusRequest());
   assert.equal(providerResponse.status, 503);
+  assert.equal(harness.order().payment.status, 'pending');
+  assert.equal(harness.attempt().orderId, orderId);
   assert.equal(logs.at(-1)[1].category, 'razorpay_provider_failure');
   const diagnostics = JSON.stringify({ logs, body: await providerResponse.json() });
   for (const sensitive of ['credential-value', 'customer-local-1', 'pay_local-1', razorpayOrderId]) {
     assert.equal(diagnostics.includes(sensitive), false);
   }
+});
+
+test('retry is offered only when Razorpay confirms the same order is untouched', async () => {
+  createHarness();
+  razorpayOrderOverride = { status: 'created', attempts: 0 };
+  razorpayPaymentListOverride = [];
+  const response = await checkPaymentAttempt(orderPaymentStatusRequest());
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.status, 'pending');
+  assert.equal(result.retryAvailable, true);
+
+  razorpayOrderOverride = { status: 'attempted', attempts: 1 };
+  razorpayPaymentListOverride = [{
+    id: 'pay-failed-local', order_id: razorpayOrderId, amount: 12500, currency: 'INR', status: 'failed',
+  }];
+  const attemptedResponse = await checkPaymentAttempt(orderPaymentStatusRequest());
+  const attemptedResult = await attemptedResponse.json();
+  assert.equal(attemptedResponse.status, 200);
+  assert.equal(attemptedResult.status, 'pending');
+  assert.equal(attemptedResult.retryAvailable, false);
 });
 
 test('payment attempt still requires an authenticated customer session', async () => {

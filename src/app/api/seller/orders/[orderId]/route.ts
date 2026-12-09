@@ -4,6 +4,7 @@ import { requireServerRole } from '@/lib/firebase/server-auth';
 import type { Order } from '@/types';
 import { projectSellerOrder } from '@/lib/orders/seller-projection';
 import { isSellerParticipantInOrder } from '@/lib/orders/legacy-compatibility';
+import { isPaymentEligibleForSupplierFulfillment } from '@/lib/orders/fulfillment-validation';
 
 export async function GET(
   req: NextRequest,
@@ -38,6 +39,10 @@ export async function GET(
     }
 
     const orderData = { id: orderSnap.id, ...orderSnap.data() } as Order;
+
+    if (user.role !== 'admin' && !isPaymentEligibleForSupplierFulfillment(orderData.payment)) {
+      return NextResponse.json({ error: 'Order is not available for supplier fulfillment until Razorpay confirms payment.' }, { status: 404 });
+    }
 
     // Explicit seller participation check for both modern and legacy orders
     if (user.role !== 'admin' && !isSellerParticipantInOrder(orderData, effectiveSellerId)) {

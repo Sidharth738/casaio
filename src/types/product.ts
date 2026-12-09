@@ -1,3 +1,6 @@
+import type { ProductPackageDimensions } from '@/lib/products/package-dimensions';
+import type { PackagingProfileId } from '@/lib/products/packaging-profiles';
+
 export type ProductStatus = 'draft' | 'active' | 'out_of_stock' | 'archived';
 
 export interface ProductImage {
@@ -28,6 +31,12 @@ export interface Product {
   price: number;
   compareAtPrice?: number;
   costPerItem?: number; // Dropshipping wholesale cost (seller-only private view)
+  /** Seller-provided per-unit packed product information; stored in productPrivate. */
+  packageDimensions?: ProductPackageDimensions;
+  /** Private assignment to a centrally configured package profile. */
+  packagingProfileId?: PackagingProfileId | null;
+  /** Product contents weight before adding the selected profile's packaging tare. */
+  productWeightKg?: number | null;
   sku: string;
   barcode?: string;
   stock: number;

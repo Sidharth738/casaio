@@ -140,7 +140,7 @@ test('seller A cannot obtain shared cart pricing, discounts, coupons, or payment
   assert.equal(JSON.stringify(projectionA).includes('11025'), false); // customer's total
 });
 
-test('seller projection exposes payment status without exposing payment identifiers', () => {
+test('seller projection is restricted to captured Razorpay orders and does not expose payment identifiers', () => {
   const captured = projectSellerOrder(mockOrder, 'seller_a_artisan');
   assert.ok(captured);
   assert.equal(captured.paymentMethod, 'razorpay');
@@ -151,8 +151,8 @@ test('seller projection exposes payment status without exposing payment identifi
     ...mockOrder,
     payment: { method: 'razorpay', status: 'pending', razorpayOrderId: 'private-id' },
   }, 'seller_a_artisan');
-  assert.equal(pending?.paymentStatus, 'pending');
-  assert.equal(JSON.stringify(pending).includes('private-id'), false);
+  assert.equal(pending, null);
+  assert.equal(projectSellerOrder({ ...mockOrder, payment: { method: 'cod', status: 'pending' } }, 'seller_a_artisan'), null);
 });
 
 test('seller A cannot obtain sensitive customer account credentials or unnecessary metadata', () => {
@@ -210,6 +210,16 @@ test('seller B projection isolates seller B items and subtotal', () => {
 test('a third-party seller C receives null and cannot view the shared order', () => {
   const projectionC = projectSellerOrder(mockOrder, 'seller_c_unrelated');
   assert.equal(projectionC, null);
+});
+
+test('new items remain hidden from product suppliers until an admin assignment is recorded', () => {
+  const order = {
+    ...mockOrder,
+    items: [{ ...mockOrder.items[0], itemId: 'new-item-1', fulfillmentStatus: 'awaiting_assignment' }],
+  };
+  assert.equal(projectSellerOrder(order, 'seller_a_artisan'), null);
+  const assigned = projectSellerOrder({ ...order, items: [{ ...order.items[0], fulfillmentStatus: 'assigned' }] }, 'seller_a_artisan');
+  assert.equal(assigned.items[0].itemId, 'new-item-1');
 });
 
 test('projectSellerOrders maps an array of multi-vendor orders correctly', () => {

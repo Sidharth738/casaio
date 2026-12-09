@@ -1,11 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Container } from '@/components/ui/Container';
+import { createPageMetadata } from '@/lib/seo';
 
-export const metadata: Metadata = {
+export const metadata: Metadata = createPageMetadata({
   title: 'Shipping & Delivery',
   description: 'Shipping information currently published by Casaio.',
-};
+  path: '/shipping-policy',
+});
 
 export default function ShippingPolicyPage() {
   return (
@@ -16,12 +18,12 @@ export default function ShippingPolicyPage() {
         <section className="space-y-3 text-sm leading-7 text-zinc-600">
           <h2 className="text-lg font-semibold text-zinc-900">Current shipping information</h2>
           <p>
-            Casaio currently advertises complimentary shipping on every order. The storefront does not
-            publish delivery-time estimates or international shipping terms. Please confirm availability
-            and timing for your destination with Casaio before ordering if you need those details.
+            Casaio currently shows shipping as complimentary at checkout. International delivery
+            availability and estimates depend on your destination and shipping service. Contact Casaio
+            before ordering so we can confirm arrangements for your address and provide an estimate.
           </p>
           <p>
-            For an order already placed, sign in and review its status and tracking details on your{' '}
+            For an order already placed, sign in and review its status and any shipment updates on your{' '}
             <Link className="font-semibold text-orange-700 underline" href="/account/orders">orders page</Link>.
           </p>
         </section>

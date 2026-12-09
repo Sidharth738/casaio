@@ -12,9 +12,9 @@ export const AnnouncementBar: React.FC = () => {
         </div>
 
         <div className="w-full md:w-auto text-center flex items-center justify-center gap-2">
-          <span>
-            Complimentary shipping available on every order
-          </span>
+          <Link href="/shipping-policy" className="hover:text-white">
+            International shipping arrangements vary by destination
+          </Link>
           <span className="hidden sm:inline text-zinc-600">|</span>
           <span className="hidden sm:inline text-orange-400 font-mono tracking-wider font-semibold">
             CODE: CASAIO10
@@ -31,7 +31,7 @@ export const AnnouncementBar: React.FC = () => {
           </Link>
           <span className="text-zinc-700">|</span>
           <Link href="/track-order" className="hover:text-zinc-200 transition-colors">
-            Track Order
+            Order Status
           </Link>
         </div>
       </div>

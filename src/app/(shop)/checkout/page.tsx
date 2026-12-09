@@ -10,7 +10,6 @@ import {
   Truck,
   RotateCcw,
   CreditCard,
-  Banknote,
   Plus,
   ArrowRight,
   CheckCircle2,
@@ -34,15 +33,25 @@ import { Input } from '@/components/ui/Input';
 import { formatCurrency } from '@/lib/utils';
 import { useCurrency } from '@/hooks/useCurrency';
 import { getRegionCodeForCountry } from '@/lib/currency';
-import { calculateAuthoritativePricing } from '@/lib/orders/checkout-validation';
+import { calculateAuthoritativePricing, validateShippingAddress } from '@/lib/orders/checkout-validation';
 import { getSafeProductImageSource } from '@/lib/products/image-source';
+import { getTaxPresentation } from '@/lib/orders/tax-presentation';
+import { isShippingQuoteReady } from '@/lib/shipping/checkout-quote-state';
 import { classifyPaymentAttemptRefresh, resolveInactiveAttemptRefresh } from '@/lib/payment/payment-attempt-refresh';
+import {
+  isPrimaryCheckoutActionDisabled,
+  shouldRequirePaymentReviewAfterError,
+  shouldRequirePaymentReviewFromStatus,
+  UNCERTAIN_CHECKOUT_MESSAGE,
+  type CheckoutLaunchRequestState,
+} from '@/lib/payment/checkout-review-state';
 
 interface RazorpayInstance {
   open: () => void;
 }
 
 const PAYMENT_REQUEST_TIMEOUT_MS = 8_000;
+const SHIPPING_QUOTE_TIMEOUT_MS = 120_000;
 
 class PaymentRequestTimeoutError extends Error {
   constructor() {
@@ -88,11 +97,32 @@ async function fetchPaymentRequest(input: RequestInfo | URL, init: RequestInit =
   }
 }
 
+async function fetchShippingQuoteRequest(input: RequestInfo | URL, init: RequestInit = {}) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), SHIPPING_QUOTE_TIMEOUT_MS);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 interface ActivePaymentAttempt {
   orderId: string;
   orderNumber?: string;
   status: 'pending' | 'authorized' | 'failed' | 'unknown';
   retryAvailable: boolean;
+  launchClaimState?: string;
+}
+
+interface ShippingQuoteClient {
+  quoteId: string;
+  currency: 'INR';
+  shippingAmount: number;
+  requiresAcknowledgement: boolean;
+  parcelCount: number;
+  expiresAt: string;
+  inputFingerprint: string;
 }
 
 type CheckoutPaymentState = 'confirmed' | 'pending' | 'reconciliation_required' | 'failed' | 'cancelled';
@@ -133,22 +163,31 @@ export default function CheckoutPage() {
   const router = useRouter();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const { items, itemCount, subtotal, clearCart } = useCart();
-  const { formatPrice, currency, setRegion } = useCurrency();
+  const { formatPrice, currency, rateDate, isRateLoading, isRateAvailable, setRegion } = useCurrency();
 
   // Address state
   const [addresses, setAddresses] = useState<UserAddress[]>([]);
   const [selectedAddress, setSelectedAddress] = useState<UserAddress | null>(null);
   const [isAddingAddress, setIsAddingAddress] = useState(false);
+  const checkoutAddresses = addresses.filter((address) => validateShippingAddress(address).isValid);
+  const hasValidSelectedAddress = Boolean(selectedAddress && validateShippingAddress(selectedAddress).isValid);
   const [addressLoading, setAddressLoading] = useState(true);
 
   // Payment state
-  const [paymentMethod, setPaymentMethod] = useState<'razorpay' | 'cod'>('razorpay');
+  const paymentMethod = 'razorpay' as const;
+  const [termsAcknowledged, setTermsAcknowledged] = useState(false);
 
   // Coupon state
   const [couponCode, setCouponCode] = useState('');
   const [couponResult, setCouponResult] = useState<CouponValidationResult | null>(null);
   const [serverPricing, setServerPricing] = useState<OrderPricing | null>(null);
   const [validatingCoupon, setValidatingCoupon] = useState(false);
+  const [shippingQuote, setShippingQuote] = useState<ShippingQuoteClient | null>(null);
+  const [shippingQuoteLoading, setShippingQuoteLoading] = useState(false);
+  const [shippingQuoteNeedsReview, setShippingQuoteNeedsReview] = useState(false);
+  const [shippingQuoteReviewed, setShippingQuoteReviewed] = useState(false);
+  const shippingQuoteRef = useRef<ShippingQuoteClient | null>(null);
+  const shippingQuoteRequestGeneration = useRef(0);
 
   // Submission state
   const [isProcessing, setIsProcessing] = useState(false);
@@ -190,7 +229,7 @@ export default function CheckoutPage() {
     } catch {
       return null;
     }
-  }, [clearCart, router]);
+  }, [clearCart, router, setCheckoutError]);
 
   const refreshActivePaymentAttempt = useCallback(async (silent = false) => {
     if (!silent) setAttemptLoading(true);
@@ -200,7 +239,7 @@ export default function CheckoutPage() {
       const refreshResult = classifyPaymentAttemptRefresh(response.ok, response.status, data);
       if (refreshResult.kind === 'unavailable') {
         setPaymentNeedsReview(true);
-        setCheckoutError('Payment status could not be checked. Do not pay again until the status is confirmed.');
+        setCheckoutError('Payment status could not be checked. Do not pay again. Refresh status; contact support if it remains unresolved.');
         return;
       }
 
@@ -212,14 +251,15 @@ export default function CheckoutPage() {
           if (recoveryResult === 'recovered') return;
           if (recoveryResult === 'unavailable') {
             setPaymentNeedsReview(true);
-            setCheckoutError('Payment status could not be checked. Do not pay again until the status is confirmed.');
+            setCheckoutError('Payment status could not be checked. Do not pay again. Refresh status; contact support if it remains unresolved.');
             return;
           }
         }
         setActivePaymentAttempt(null);
         setPaymentNeedsReview(false);
         if (data.status === 'failed') {
-          setCheckoutError('The earlier payment attempts were confirmed failed and the order was cancelled. You can place a new order.');
+          setPaymentNeedsReview(true);
+          setCheckoutError('The payment is not confirmed yet. We’re checking for a late payment update. Do not pay again yet.');
         } else {
           setCheckoutError(null);
         }
@@ -236,24 +276,26 @@ export default function CheckoutPage() {
 
       const attempt: ActivePaymentAttempt = refreshResult.attempt;
       setActivePaymentAttempt(attempt);
-      setPaymentMethod('razorpay');
-      setPaymentNeedsReview(!attempt.retryAvailable);
-      setCheckoutError(attempt.status === 'failed' && attempt.retryAvailable
+      // The checkout only supports prepaid Razorpay payments.
+      setPaymentNeedsReview(shouldRequirePaymentReviewFromStatus(attempt.retryAvailable));
+      setCheckoutError(attempt.launchClaimState === 'launch_authorized'
+        ? 'Checkout was closed or its response was interrupted. Payment remains pending reconciliation. Do not pay again. Refresh status; contact support if it remains unresolved.'
+        : attempt.status === 'failed' && attempt.retryAvailable
         ? 'The previous payment attempt failed. You may retry using the same Razorpay order.'
         : attempt.retryAvailable
           ? 'No payment is currently in progress. You can resume the existing Razorpay order.'
           : attempt.status === 'authorized'
-            ? 'The payment is authorized and still being confirmed. Do not pay again.'
+            ? 'The payment is authorized and still being confirmed. Do not pay again. Contact support if status remains unresolved.'
             : 'The payment outcome is still being checked. Do not pay again yet.');
     } catch (error) {
       setPaymentNeedsReview(true);
       setCheckoutError(error instanceof PaymentRequestTimeoutError
-        ? 'Payment status check timed out. The outcome is still unknown; do not pay again yet.'
-        : 'Payment status could not be reached. The outcome is still unknown; do not pay again yet.');
+        ? 'Payment status check timed out. Do not pay again. Refresh status; contact support if it remains unresolved.'
+        : 'Payment status could not be reached. Do not pay again. Refresh status; contact support if it remains unresolved.');
     } finally {
       if (!silent) setAttemptLoading(false);
     }
-  }, [activePaymentAttempt, recoverPersistedOrder]);
+  }, [activePaymentAttempt, recoverPersistedOrder, setCheckoutError]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -279,11 +321,10 @@ export default function CheckoutPage() {
         setAddressLoading(true);
         const list = await getUserAddresses(user.uid);
         setAddresses(list);
-        const defaultAddr = list.find((a) => a.isDefault) || list[0] || null;
+        const eligible = list.filter((address) => validateShippingAddress(address).isValid);
+        const defaultAddr = eligible.find((a) => a.isDefault) || eligible[0] || null;
         setSelectedAddress(defaultAddr);
-        if (list.length === 0) {
-          setIsAddingAddress(true);
-        }
+        setIsAddingAddress(eligible.length === 0);
       } catch {
         // Fallback
       } finally {
@@ -296,20 +337,92 @@ export default function CheckoutPage() {
     }
   }, [user, authLoading]);
 
+  const localCartFingerprint = JSON.stringify(items.map((item) => [item.productId, item.variantSku || '', item.quantity]));
+  const refreshShippingQuote = useCallback(async () => {
+    if (!user || !selectedAddress?.id || paymentNeedsReview || activePaymentAttempt) return false;
+    const generation = ++shippingQuoteRequestGeneration.current;
+    setShippingQuoteLoading(true);
+    setShippingQuote(null);
+    setServerPricing(null);
+    setCheckoutError(null);
+    try {
+      const response = await fetchShippingQuoteRequest('/api/shipping/quote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ addressId: selectedAddress.id }),
+      });
+      const data = await response.json().catch(() => null);
+      if (generation !== shippingQuoteRequestGeneration.current) return false;
+      if (!response.ok || typeof data?.quoteId !== 'string' || typeof data?.shippingAmount !== 'number' || typeof data?.expiresAt !== 'string') {
+        setCheckoutError(typeof data?.error === 'string' ? data.error : 'Shipping could not be estimated. You cannot place an order until a valid estimate is available.');
+        return false;
+      }
+      const nextQuote: ShippingQuoteClient = {
+        quoteId: data.quoteId,
+        currency: 'INR',
+        shippingAmount: data.shippingAmount,
+        requiresAcknowledgement: data.requiresAcknowledgement === true,
+        parcelCount: Number.isSafeInteger(data.parcelCount) && data.parcelCount > 0 ? data.parcelCount : 1,
+        expiresAt: data.expiresAt,
+        inputFingerprint: JSON.stringify([user.uid, selectedAddress.id, localCartFingerprint]),
+      };
+      shippingQuoteRef.current = nextQuote;
+      setShippingQuote(nextQuote);
+      setShippingQuoteNeedsReview(nextQuote.requiresAcknowledgement);
+      setShippingQuoteReviewed(!nextQuote.requiresAcknowledgement);
+      if (nextQuote.requiresAcknowledgement) setCheckoutError('The shipping estimate changed. Review the updated shipping charge and order total before continuing.');
+      return true;
+    } catch {
+      if (generation !== shippingQuoteRequestGeneration.current) return false;
+      setCheckoutError('Shipping rates could not be confirmed. Please try again before placing your order.');
+      return false;
+    } finally {
+      if (generation === shippingQuoteRequestGeneration.current) setShippingQuoteLoading(false);
+    }
+  }, [user, selectedAddress, localCartFingerprint, paymentNeedsReview, activePaymentAttempt, setShippingQuoteReviewed, setCheckoutError]);
+
+  useEffect(() => {
+    if (activePaymentAttempt || paymentNeedsReview || authLoading || !isAuthenticated || !user || items.length === 0 || !selectedAddress?.id || !hasValidSelectedAddress) {
+      shippingQuoteRequestGeneration.current += 1;
+      if (!activePaymentAttempt) shippingQuoteRef.current = null;
+      return;
+    }
+    const quoteRequest = window.setTimeout(() => void refreshShippingQuote(), 0);
+    return () => window.clearTimeout(quoteRequest);
+  // localCartFingerprint intentionally triggers a fresh server quote when line quantities or variants change.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePaymentAttempt, paymentNeedsReview, authLoading, isAuthenticated, user?.uid, selectedAddress?.id, hasValidSelectedAddress, localCartFingerprint, refreshShippingQuote]);
+
+  useEffect(() => {
+    if (!shippingQuote || activePaymentAttempt || paymentNeedsReview) return;
+    const delay = Math.max(0, Date.parse(shippingQuote.expiresAt) - Date.now());
+    const refreshTimer = window.setTimeout(() => void refreshShippingQuote(), delay);
+    return () => window.clearTimeout(refreshTimer);
+  }, [shippingQuote, activePaymentAttempt, paymentNeedsReview, refreshShippingQuote]);
+
   useEffect(() => {
     if (selectedAddress?.country) {
       setRegion(getRegionCodeForCountry(selectedAddress.country));
+    } else {
+      setRegion('IN');
     }
   }, [selectedAddress?.country, setRegion]);
 
   // Calculations
+  const shippingInputsFingerprint = JSON.stringify([user?.uid || '', selectedAddress?.id || '', localCartFingerprint]);
+  const currentShippingQuote = activePaymentAttempt || paymentNeedsReview || !isAuthenticated || !user || items.length === 0 ||
+    !selectedAddress?.id || !hasValidSelectedAddress || shippingQuote?.inputFingerprint !== shippingInputsFingerprint
+      ? null
+      : shippingQuote;
   const pricingPreview = calculateAuthoritativePricing(
     subtotal,
-    couponResult?.isValid ? couponResult.coupon : null
+    couponResult?.isValid ? couponResult.coupon : null,
+    currentShippingQuote?.shippingAmount || 0,
   ).pricing;
   const displayedPricing = serverPricing || pricingPreview;
   const discountAmount = displayedPricing.discountAmount;
   const grandTotal = displayedPricing.totalAmount;
+  const taxPresentation = getTaxPresentation(selectedAddress?.country);
 
   // Coupon handling
   const handleApplyCoupon = async (e: React.FormEvent) => {
@@ -343,9 +456,10 @@ export default function CheckoutPage() {
       const newId = await saveUserAddress(user.uid, { ...data, isDefault: true });
       const freshList = await getUserAddresses(user.uid);
       setAddresses(freshList);
-      const created = freshList.find((a) => a.id === newId) || freshList[0];
+      const eligible = freshList.filter((address) => validateShippingAddress(address).isValid);
+      const created = eligible.find((a) => a.id === newId) || eligible[0] || null;
       setSelectedAddress(created);
-      setIsAddingAddress(false);
+      setIsAddingAddress(!created);
     } catch (error) {
       console.error('Checkout address save failed:', error);
       setCheckoutError('Failed to save delivery address.');
@@ -366,8 +480,17 @@ export default function CheckoutPage() {
 
     if (paymentNeedsReview && !isResumingPayment) return;
 
+    if (!isResumingPayment && !termsAcknowledged) {
+      setCheckoutError('Please review and acknowledge the Terms of Service before placing your order.');
+      return;
+    }
+
     if (!isResumingPayment && !selectedAddress) {
       setCheckoutError('Please select or add a delivery address to continue.');
+      return;
+    }
+    if (!isResumingPayment && selectedAddress && !validateShippingAddress(selectedAddress).isValid) {
+      setCheckoutError('This saved address cannot be used for a new order. Add an Indian address with a valid mobile number and 6-digit PIN code.');
       return;
     }
 
@@ -377,6 +500,7 @@ export default function CheckoutPage() {
     }
 
     setIsProcessing(true);
+    let launchRequestState: CheckoutLaunchRequestState = 'not_started';
 
     try {
       let orderAlreadyCaptured = false;
@@ -388,10 +512,21 @@ export default function CheckoutPage() {
       } else {
         const checkoutFingerprint = JSON.stringify({
           paymentMethod,
-          items: items.map((item) => [item.productId, item.quantity]),
+          items: items.map((item) => [item.productId, item.variantSku || '', item.quantity]),
           addressId: selectedAddress!.id,
           couponCode: couponResult?.isValid ? couponResult.coupon?.code : '',
+          shippingQuoteId: currentShippingQuote?.quoteId || '',
         });
+        if (!isShippingQuoteReady(currentShippingQuote, shippingQuoteLoading, shippingQuoteNeedsReview, shippingQuoteReviewed)) {
+          if (shippingQuoteNeedsReview && !shippingQuoteReviewed) {
+            setCheckoutError('Review and confirm the updated shipping charge before placing your order.');
+            setIsProcessing(false);
+            return;
+          }
+          setCheckoutError('A current shipping estimate is required before placing your order.');
+          setIsProcessing(false);
+          return;
+        }
         if (checkoutRequest.current.fingerprint !== checkoutFingerprint) {
           checkoutRequest.current = { fingerprint: checkoutFingerprint, id: crypto.randomUUID() };
         }
@@ -409,7 +544,9 @@ export default function CheckoutPage() {
             shippingAddress: selectedAddress,
             items,
             paymentMethod,
+            termsAcknowledged,
             couponCode: couponResult?.isValid ? couponResult.coupon?.code : undefined,
+            shippingQuoteId: currentShippingQuote!.quoteId,
           }),
         });
 
@@ -447,14 +584,8 @@ export default function CheckoutPage() {
         return;
       }
 
-      // 2. If Cash on Delivery, order is confirmed immediately
-      if (!isResumingPayment && paymentMethod === 'cod') {
-        clearCart();
-        router.push(`/order-confirmation/${orderId}`);
-        return;
-      }
-
-      // 3. If Online Payment via Razorpay
+      // Start or resume the existing Razorpay order.
+      launchRequestState = 'request_pending';
       const paymentRes = await fetchPaymentRequest('/api/payment/create-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -464,8 +595,31 @@ export default function CheckoutPage() {
       });
 
       const rzpOrder = await paymentRes.json();
-      if (!paymentRes.ok || !rzpOrder.id) {
+      if (!paymentRes.ok) {
+        launchRequestState = 'rejected';
+        if (paymentRes.status === 409) {
+          setPaymentNeedsReview(true);
+          setCheckoutError(typeof rzpOrder.error === 'string'
+            ? rzpOrder.error
+            : 'Checkout is already active or payment status is unresolved. Refresh status before trying again.');
+        }
         await refreshActivePaymentAttempt();
+        setIsProcessing(false);
+        return;
+      }
+      // A successful response means the server committed launch authorization,
+      // even if the rest of the payload or browser SDK is unusable.
+      launchRequestState = 'authorized';
+      if (!rzpOrder.id) {
+        setPaymentNeedsReview(true);
+        setCheckoutError(UNCERTAIN_CHECKOUT_MESSAGE);
+        await refreshActivePaymentAttempt();
+        setIsProcessing(false);
+        return;
+      }
+      if (typeof rzpOrder.claimId !== 'string') {
+        setPaymentNeedsReview(true);
+        setCheckoutError(UNCERTAIN_CHECKOUT_MESSAGE);
         setIsProcessing(false);
         return;
       }
@@ -510,6 +664,7 @@ export default function CheckoutPage() {
       }
 
       // Production Razorpay Checkout Modal
+      let paymentCallbackStarted = false;
       const options = {
         key: rzpOrder.keyId,
         amount: rzpOrder.amount,
@@ -522,11 +677,11 @@ export default function CheckoutPage() {
           razorpay_order_id: string;
           razorpay_signature: string;
         }) {
+          paymentCallbackStarted = true;
           const showUnconfirmedStatus = (status: Exclude<CheckoutPaymentState, 'confirmed'> | 'other' | 'unknown') => {
             if (status === 'failed') {
-              setPaymentNeedsReview(false);
-              setActivePaymentAttempt(null);
-              setCheckoutError('The saved payment status is failed. No payment was confirmed; you may place a new order when ready.');
+              setPaymentNeedsReview(true);
+              setCheckoutError('The payment is not confirmed yet. We’re checking for a late payment update. Do not pay again yet.');
               return;
             }
             if (status === 'cancelled') {
@@ -643,7 +798,32 @@ export default function CheckoutPage() {
         },
         modal: {
           ondismiss: function () {
-            setIsProcessing(false);
+            if (paymentCallbackStarted) {
+              setIsProcessing(false);
+              return;
+            }
+            void (async () => {
+              setPaymentNeedsReview(true);
+              setCheckoutError('Checkout was closed. Payment remains pending reconciliation. Do not pay again. Refresh status; contact support if it remains unresolved.');
+              try {
+                await fetchPaymentRequest('/api/payment/launch-claim/dismiss', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ orderId, claimId: rzpOrder.claimId }),
+                });
+              } catch {
+                // Dismissal acknowledgement is best-effort and never releases
+                // the claim. Always reconcile through the status endpoint.
+              }
+              try {
+                await refreshActivePaymentAttempt();
+              } catch {
+                setPaymentNeedsReview(true);
+                setCheckoutError('Checkout was closed, but status remains unresolved. Do not pay again; contact support if it stays unresolved.');
+              } finally {
+                setIsProcessing(false);
+              }
+            })();
           },
         },
       };
@@ -652,13 +832,16 @@ export default function CheckoutPage() {
         const razorpayInstance = new window.Razorpay(options);
         razorpayInstance.open();
       } else {
-        throw new Error('Razorpay SDK failed to load. Please try again or choose Cash on Delivery.');
+        throw new Error('Razorpay Checkout could not be loaded. Please refresh payment status before trying again.');
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'An unexpected error occurred during checkout.';
-      if (err instanceof PaymentRequestTimeoutError || err instanceof TypeError) {
+      if (shouldRequirePaymentReviewAfterError(paymentMethod, launchRequestState)) {
         setPaymentNeedsReview(true);
-        setCheckoutError('A checkout request timed out or the network was interrupted. Checking the existing attempt; do not pay again yet.');
+        setCheckoutError(UNCERTAIN_CHECKOUT_MESSAGE);
+      } else if (err instanceof PaymentRequestTimeoutError || err instanceof TypeError) {
+        setPaymentNeedsReview(true);
+        setCheckoutError(`${UNCERTAIN_CHECKOUT_MESSAGE} Checking the existing attempt.`);
         await refreshActivePaymentAttempt();
       } else {
         setCheckoutError(msg);
@@ -711,7 +894,7 @@ export default function CheckoutPage() {
               Refresh payment status
             </Button>
             {activePaymentAttempt?.retryAvailable && (
-              <Button type="button" variant="primary" onClick={handlePlaceOrder} disabled={isProcessing || !isAuthenticated} isLoading={isProcessing}>
+              <Button type="button" variant="primary" onClick={handlePlaceOrder} disabled={isProcessing || paymentNeedsReview || !isAuthenticated} isLoading={isProcessing}>
                 Resume existing payment
               </Button>
             )}
@@ -737,7 +920,7 @@ export default function CheckoutPage() {
                 Secure Checkout
               </h1>
               <p className="text-xs text-zinc-500 mt-1">
-                256-bit encrypted checkout with white-glove insured delivery
+                256-bit encrypted checkout. International delivery arrangements depend on your destination.
               </p>
             </div>
             <div className="flex items-center gap-2 text-xs text-zinc-600 bg-white px-3.5 py-1.5 rounded-full border border-zinc-200/80 shadow-2xs self-start sm:self-auto">
@@ -783,7 +966,7 @@ export default function CheckoutPage() {
                     </h2>
                   </div>
 
-                  {!isAddingAddress && addresses.length > 0 && (
+                  {!isAddingAddress && checkoutAddresses.length > 0 && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -821,7 +1004,7 @@ export default function CheckoutPage() {
                       <h4 className="font-medium text-xs text-zinc-900">
                         Add New Delivery Address
                       </h4>
-                      {addresses.length > 0 && (
+                      {checkoutAddresses.length > 0 && (
                         <button
                           type="button"
                           onClick={() => setIsAddingAddress(false)}
@@ -833,7 +1016,7 @@ export default function CheckoutPage() {
                     </div>
                     <AddressForm
                       onSubmit={handleSaveNewAddress}
-                      onCancel={addresses.length > 0 ? () => setIsAddingAddress(false) : undefined}
+                      onCancel={checkoutAddresses.length > 0 ? () => setIsAddingAddress(false) : undefined}
                       isLoading={addressLoading}
                     />
                   </div>
@@ -842,10 +1025,12 @@ export default function CheckoutPage() {
                     <Loader2 className="w-6 h-6 animate-spin mr-2" />
                     <span className="text-xs">Loading saved addresses...</span>
                   </div>
-                ) : addresses.length === 0 ? (
+                ) : checkoutAddresses.length === 0 ? (
                   <div className="text-center py-6">
                     <p className="text-xs text-zinc-500 mb-3">
-                      Please enter your shipping address to calculate delivery.
+                      {addresses.length > 0
+                        ? 'Your saved addresses remain in your account, but new orders require a valid Indian address. Add one to continue.'
+                        : 'Please enter your Indian shipping address to continue.'}
                     </p>
                     <Button
                       size="sm"
@@ -858,7 +1043,7 @@ export default function CheckoutPage() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {addresses.map((addr) => (
+                    {checkoutAddresses.map((addr) => (
                       <AddressCard
                         key={addr.id}
                         address={addr}
@@ -869,9 +1054,14 @@ export default function CheckoutPage() {
                     ))}
                   </div>
                 )}
+                {addresses.length > checkoutAddresses.length && checkoutAddresses.length > 0 && (
+                  <p className="mt-3 text-xs leading-5 text-zinc-500">
+                    Some saved addresses are not available for new orders because checkout currently accepts valid Indian addresses only. They remain saved in your account and order history.
+                  </p>
+                )}
               </div>
 
-              {/* Step 2: Shipping Method (Complimentary Insured Courier) */}
+              {/* Step 2: Shipping information */}
               <div className="bg-white rounded-2xl border border-zinc-200/80 shadow-xs p-6">
                 <div className="flex items-center gap-3 pb-4 mb-4 border-b border-zinc-100">
                   <span className="w-7 h-7 rounded-full bg-zinc-950 text-white text-xs font-bold flex items-center justify-center">
@@ -882,22 +1072,54 @@ export default function CheckoutPage() {
                   </h2>
                 </div>
 
-                <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-start gap-4">
-                  <div className="w-9 h-9 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-800 shrink-0">
+                <div className="p-4 rounded-xl border border-zinc-200 bg-zinc-50 flex items-start gap-4">
+                  <div className="w-9 h-9 rounded-full bg-white flex items-center justify-center text-zinc-700 shrink-0">
                     <Truck className="w-4 h-4" />
                   </div>
                   <div className="flex-1">
-                    <div className="flex items-center justify-between">
-                      <h4 className="font-medium text-xs text-zinc-900">
-                        Complimentary Insured Express Delivery
-                      </h4>
-                      <span className="text-xs font-bold text-emerald-700 uppercase">
-                        FREE
+                    <div className="flex items-start justify-between gap-3">
+                      <h4 className="font-medium text-xs text-zinc-900">Estimated shipping charge</h4>
+                      <span className="text-xs font-bold text-zinc-900">
+                        {shippingQuoteLoading ? 'Calculating…' : currentShippingQuote ? formatPrice(currentShippingQuote.shippingAmount) : 'Unavailable'}
                       </span>
                     </div>
                     <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-                      Delivered within 3–5 business days. Ships directly from verified artisan ateliers with bespoke shock-proof packaging.
+                      {shippingQuoteLoading
+                        ? 'Checking available prepaid courier rates for your address.'
+                        : currentShippingQuote
+                          ? `Estimate for ${currentShippingQuote.parcelCount} separately rated parcel${currentShippingQuote.parcelCount === 1 ? '' : 's'}. Delivery timing depends on the shipping service.`
+                          : 'A shipping estimate is required before you can place this order.'}
                     </p>
+                    {currentShippingQuote && <p className="mt-1 text-[11px] text-zinc-500">Estimate expires {new Date(currentShippingQuote.expiresAt).toLocaleTimeString()}.</p>}
+                    {!activePaymentAttempt && !shippingQuoteLoading && hasValidSelectedAddress && (
+                      <button type="button" onClick={() => void refreshShippingQuote()} className="mt-2 text-xs font-semibold underline underline-offset-2" disabled={shippingQuoteLoading}>
+                        Refresh shipping estimate
+                      </button>
+                    )}
+                    {shippingQuoteNeedsReview && shippingQuote && (
+                      <label className="mt-3 flex items-start gap-2 text-xs leading-5 text-zinc-700">
+                        <input type="checkbox" checked={shippingQuoteReviewed} onChange={(event) => {
+                          if (!event.target.checked || !shippingQuote) {
+                            setShippingQuoteReviewed(false);
+                            return;
+                          }
+                          void fetch('/api/shipping/quote/acknowledge', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ quoteId: shippingQuote.quoteId }),
+                          }).then(async (response) => {
+                            const result = await response.json().catch(() => ({}));
+                            if (!response.ok || result?.acknowledged !== true) throw new Error(result?.error || 'Could not confirm the updated shipping estimate.');
+                            setShippingQuoteReviewed(true);
+                            setCheckoutError(null);
+                          }).catch((error: unknown) => {
+                            setShippingQuoteReviewed(false);
+                            setCheckoutError(error instanceof Error ? error.message : 'Could not confirm the updated shipping estimate. Please retry.');
+                          });
+                        }} className="mt-1" />
+                        <span>I have reviewed the updated shipping charge and order total.</span>
+                      </label>
+                    )}
                   </div>
                 </div>
               </div>
@@ -916,7 +1138,6 @@ export default function CheckoutPage() {
                 <div className="space-y-3">
                   {/* Razorpay Option */}
                   <label
-                    onClick={() => setPaymentMethod('razorpay')}
                     className={`block p-4 rounded-xl border cursor-pointer transition-all ${
                       paymentMethod === 'razorpay'
                         ? 'border-zinc-950 bg-zinc-50/60 shadow-xs ring-2 ring-zinc-950/5'
@@ -942,53 +1163,16 @@ export default function CheckoutPage() {
                             Online Payment (Razorpay)
                           </p>
                           <p className="text-xs text-zinc-500">
-                            UPI (Google Pay, PhonePe, Paytm), Credit/Debit Cards, NetBanking
+                            UPI, cards, net banking, and other methods enabled for this Razorpay account
                           </p>
                         </div>
                       </div>
                       <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                        Instant Confirmation
+                        Secure online payment
                       </span>
                     </div>
                   </label>
 
-                  {/* Cash on Delivery Option */}
-                  <label
-                    onClick={() => { if (!activePaymentAttempt) setPaymentMethod('cod'); }}
-                    className={`block p-4 rounded-xl border cursor-pointer transition-all ${
-                      paymentMethod === 'cod'
-                        ? 'border-zinc-950 bg-zinc-50/60 shadow-xs ring-2 ring-zinc-950/5'
-                        : 'border-zinc-200 hover:border-zinc-300 bg-white'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div
-                          className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                            paymentMethod === 'cod'
-                              ? 'border-zinc-950 bg-zinc-950'
-                              : 'border-zinc-300'
-                          }`}
-                        >
-                          {paymentMethod === 'cod' && (
-                            <div className="w-1.5 h-1.5 rounded-full bg-white" />
-                          )}
-                        </div>
-                        <Banknote className="w-4 h-4 text-zinc-700" />
-                        <div>
-                          <p className="font-serif font-bold text-sm text-zinc-950">
-                            Cash on Delivery (COD)
-                          </p>
-                          <p className="text-xs text-zinc-500">
-                            Pay upon delivery at your doorstep via cash or digital scan
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[11px] font-medium text-zinc-600 bg-zinc-100 px-2 py-0.5 rounded">
-                        Available
-                      </span>
-                    </div>
-                  </label>
                 </div>
               </div>
             </div>
@@ -1075,7 +1259,7 @@ export default function CheckoutPage() {
                 {/* Pricing Line Items */}
                 <div className="pt-4 border-t border-zinc-100 space-y-2.5 text-xs">
                   <div className="flex justify-between text-zinc-600">
-                    <span>Items subtotal (GST-inclusive)</span>
+                    <span>{taxPresentation.itemsSubtotalLabel}</span>
                     <span className="font-mono font-medium text-zinc-900">
                       {formatPrice(displayedPricing.subtotal)}
                     </span>
@@ -1089,14 +1273,14 @@ export default function CheckoutPage() {
                   )}
 
                   <div className="flex justify-between text-zinc-600">
-                    <span>Insured Courier Shipping</span>
-                    <span className="text-emerald-700 font-bold uppercase text-[11px]">
-                      Complimentary
+                    <span>Shipping charge</span>
+                    <span className="font-mono font-medium text-zinc-900">
+                      {shippingQuoteLoading ? 'Calculating…' : currentShippingQuote ? formatPrice(currentShippingQuote.shippingAmount) : 'Estimate unavailable'}
                     </span>
                   </div>
 
                   <div className="flex justify-between text-zinc-400 text-[11px]">
-                    <span>Includes GST (18%)</span>
+                    <span>{taxPresentation.taxLabel}</span>
                     <span className="font-mono">
                       {formatPrice(displayedPricing.taxAmount)}
                     </span>
@@ -1112,10 +1296,33 @@ export default function CheckoutPage() {
                   </div>
                 </div>
 
-                {currency !== 'INR' && (
+                {currency !== 'INR' && isRateAvailable && (
                   <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-4 text-amber-900">
-                    Prices are shown in your selected currency for reference. Razorpay will charge the exact INR total of {formatCurrency(grandTotal)} at checkout.
+                    Prices are shown in your selected currency for reference. {rateDate
+                      ? `The exchange rate was last updated ${new Date(rateDate).toLocaleString('en-GB', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' })} UTC and may be cached.`
+                      : 'The exchange rate update time is unavailable.'} Razorpay will charge the exact INR total of {formatCurrency(grandTotal)} at checkout.
                   </p>
+                )}
+                {currency !== 'INR' && !isRateAvailable && (
+                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-4 text-amber-900">
+                    {isRateLoading ? 'Exchange rate is loading. ' : 'Exchange rate is unavailable. '}Prices are shown in INR until conversion is available. Razorpay charges the exact INR total of {formatCurrency(grandTotal)} at checkout. Please review the INR amount before continuing.
+                  </p>
+                )}
+
+                {!activePaymentAttempt?.retryAvailable && (
+                  <div className="flex items-start gap-2 rounded-lg border border-zinc-200 bg-white p-3 text-xs leading-5 text-zinc-600">
+                    <input
+                      id="checkout-terms-acknowledgement"
+                      type="checkbox"
+                      checked={termsAcknowledged}
+                      onChange={(event) => setTermsAcknowledged(event.target.checked)}
+                      aria-required="true"
+                      className="mt-1 rounded border-zinc-300 text-orange-600 focus:ring-orange-500"
+                    />
+                    <label htmlFor="checkout-terms-acknowledgement">
+                      I agree to the <Link className="font-semibold text-zinc-900 underline" href="/terms">Terms of Service</Link> and have reviewed the <Link className="font-semibold text-zinc-900 underline" href="/shipping-policy">Shipping &amp; Delivery</Link> and <Link className="font-semibold text-zinc-900 underline" href="/returns-refunds">Returns &amp; Refunds</Link> information.
+                    </label>
+                  </div>
                 )}
 
                 {/* Primary CTA Button */}
@@ -1124,20 +1331,24 @@ export default function CheckoutPage() {
                   size="lg"
                   className="w-full text-sm font-semibold tracking-wide py-3.5"
                   onClick={handlePlaceOrder}
-                  disabled={isProcessing || (!selectedAddress && !activePaymentAttempt?.retryAvailable) || paymentNeedsReview}
+                  disabled={isPrimaryCheckoutActionDisabled(
+                    isProcessing,
+                    paymentNeedsReview,
+                    ((!selectedAddress || !hasValidSelectedAddress) && !activePaymentAttempt?.retryAvailable) ||
+                      (!activePaymentAttempt?.retryAvailable && !termsAcknowledged) ||
+                      (!activePaymentAttempt?.retryAvailable && !isShippingQuoteReady(currentShippingQuote, shippingQuoteLoading, shippingQuoteNeedsReview, shippingQuoteReviewed)),
+                  )}
                   isLoading={isProcessing}
                   rightIcon={!isProcessing ? <ArrowRight className="w-4 h-4" /> : undefined}
                 >
-                  {paymentMethod === 'cod'
-                    ? `Confirm Order with Cash on Delivery`
-                    : paymentNeedsReview
+                  {paymentNeedsReview
                       ? 'Payment Status Needs Review'
                       : activePaymentAttempt?.retryAvailable
                         ? 'Resume Existing Payment'
                         : `Pay ${formatPrice(grandTotal)} Securely`}
                 </Button>
 
-                {/* Security and Return Guarantees */}
+                {/* Security and policy information */}
                 <div className="pt-4 border-t border-zinc-100 space-y-2.5 text-[11px] text-zinc-500">
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
@@ -1145,11 +1356,11 @@ export default function CheckoutPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <RotateCcw className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
-                    <span>7-day return policy for verified dropship products</span>
+                    <span>Return eligibility and arrangements are not fully specified yet. See <Link className="underline" href="/returns-refunds">Returns &amp; Refunds</Link>.</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
-                    <span>Direct atelier dispatch with real-time tracking</span>
+                    <span>Order status updates are available in your account. Shipment tracking availability depends on the shipping service.</span>
                   </div>
                 </div>
               </div>
