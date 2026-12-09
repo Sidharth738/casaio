@@ -101,7 +101,7 @@ export default async function HomePage() {
               </h1>
 
               <p className="text-base sm:text-lg text-zinc-600 max-w-xl leading-relaxed">
-                Casaio connects selective homeowners with artisan workshops and suppliers. Explore curated collections and secure checkout, with international delivery arrangements confirmed according to your destination and shipping service.
+                Casaio connects homeowners with artisan workshops and suppliers. Browse our collection and place prepaid orders for delivery within India. Review the shipping charge and INR order total at checkout.
               </p>
 
               <div className="flex flex-wrap items-center gap-4 pt-2">
@@ -279,7 +279,7 @@ export default async function HomePage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-orange-400 shrink-0" />
-                    <span>Direct Weekly Bank Payouts</span>
+                    <span>Manual Settlement Records</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <CheckCircle className="w-4 h-4 text-orange-400 shrink-0" />

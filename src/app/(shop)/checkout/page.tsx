@@ -30,9 +30,7 @@ import { AddressCard } from '@/components/address/AddressCard';
 import { AddressForm } from '@/components/address/AddressForm';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
-import { formatCurrency } from '@/lib/utils';
 import { useCurrency } from '@/hooks/useCurrency';
-import { getRegionCodeForCountry } from '@/lib/currency';
 import { calculateAuthoritativePricing, validateShippingAddress } from '@/lib/orders/checkout-validation';
 import { getSafeProductImageSource } from '@/lib/products/image-source';
 import { getTaxPresentation } from '@/lib/orders/tax-presentation';
@@ -163,7 +161,7 @@ export default function CheckoutPage() {
   const router = useRouter();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const { items, itemCount, subtotal, clearCart } = useCart();
-  const { formatPrice, currency, rateDate, isRateLoading, isRateAvailable, setRegion } = useCurrency();
+  const { formatPrice } = useCurrency();
 
   // Address state
   const [addresses, setAddresses] = useState<UserAddress[]>([]);
@@ -399,14 +397,6 @@ export default function CheckoutPage() {
     const refreshTimer = window.setTimeout(() => void refreshShippingQuote(), delay);
     return () => window.clearTimeout(refreshTimer);
   }, [shippingQuote, activePaymentAttempt, paymentNeedsReview, refreshShippingQuote]);
-
-  useEffect(() => {
-    if (selectedAddress?.country) {
-      setRegion(getRegionCodeForCountry(selectedAddress.country));
-    } else {
-      setRegion('IN');
-    }
-  }, [selectedAddress?.country, setRegion]);
 
   // Calculations
   const shippingInputsFingerprint = JSON.stringify([user?.uid || '', selectedAddress?.id || '', localCartFingerprint]);
@@ -920,7 +910,7 @@ export default function CheckoutPage() {
                 Secure Checkout
               </h1>
               <p className="text-xs text-zinc-500 mt-1">
-                256-bit encrypted checkout. International delivery arrangements depend on your destination.
+                Secure checkout for delivery within India. Review your shipping charge and total in INR before payment.
               </p>
             </div>
             <div className="flex items-center gap-2 text-xs text-zinc-600 bg-white px-3.5 py-1.5 rounded-full border border-zinc-200/80 shadow-2xs self-start sm:self-auto">
@@ -1296,19 +1286,6 @@ export default function CheckoutPage() {
                   </div>
                 </div>
 
-                {currency !== 'INR' && isRateAvailable && (
-                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-4 text-amber-900">
-                    Prices are shown in your selected currency for reference. {rateDate
-                      ? `The exchange rate was last updated ${new Date(rateDate).toLocaleString('en-GB', { timeZone: 'UTC', dateStyle: 'medium', timeStyle: 'short' })} UTC and may be cached.`
-                      : 'The exchange rate update time is unavailable.'} Razorpay will charge the exact INR total of {formatCurrency(grandTotal)} at checkout.
-                  </p>
-                )}
-                {currency !== 'INR' && !isRateAvailable && (
-                  <p className="rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-4 text-amber-900">
-                    {isRateLoading ? 'Exchange rate is loading. ' : 'Exchange rate is unavailable. '}Prices are shown in INR until conversion is available. Razorpay charges the exact INR total of {formatCurrency(grandTotal)} at checkout. Please review the INR amount before continuing.
-                  </p>
-                )}
-
                 {!activePaymentAttempt?.retryAvailable && (
                   <div className="flex items-start gap-2 rounded-lg border border-zinc-200 bg-white p-3 text-xs leading-5 text-zinc-600">
                     <input
@@ -1356,7 +1333,7 @@ export default function CheckoutPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <RotateCcw className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
-                    <span>Return eligibility and arrangements are not fully specified yet. See <Link className="underline" href="/returns-refunds">Returns &amp; Refunds</Link>.</span>
+                    <span>Return requests are due within 7 days of carrier-confirmed delivery and are reviewed for eligibility. See <Link className="underline" href="/returns-refunds">Returns &amp; Refunds</Link>.</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-zinc-700 shrink-0" />

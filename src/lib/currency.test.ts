@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   BASE_CURRENCY,
+  DEFAULT_REGION_CODE,
   EXCHANGE_RATE_MAX_AGE_MS,
   formatConvertedCurrency,
   getRegion,
@@ -10,7 +11,8 @@ import {
 
 test('resolves supported regions and currencies', () => {
   assert.equal(getRegion('US').currency, 'USD');
-  assert.equal(getRegion('missing').currency, 'USD');
+  assert.equal(DEFAULT_REGION_CODE, 'IN');
+  assert.equal(getRegion('missing').currency, 'INR');
 });
 
 test('converts an INR base amount using the supplied rate', () => {

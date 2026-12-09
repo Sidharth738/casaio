@@ -163,11 +163,11 @@ export function CartDrawer() {
                 </div>
                 <div className="flex justify-between text-zinc-600">
                   <span>Shipping charge</span>
-                  <span className="text-emerald-700 font-semibold">Complimentary</span>
+                  <span className="text-zinc-600 font-medium">Calculated at checkout</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 pt-1">
                   <ShieldCheck className="w-3.5 h-3.5 text-orange-600" />
-                  <span>International delivery arrangements depend on your destination and shipping service.</span>
+                  <span>Delivery is currently available within India. Review the shipping charge and INR total at checkout.</span>
                 </div>
               </div>
 

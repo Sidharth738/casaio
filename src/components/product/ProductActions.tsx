@@ -115,7 +115,7 @@ export function ProductActions({ product }: ProductActionsProps) {
       </div>
 
       <p className="text-xs text-zinc-500">
-        {taxPresentation.productTaxLabel} Shipping is currently shown as complimentary at checkout. International availability and delivery arrangements depend on your destination and shipping service.
+        {taxPresentation.productTaxLabel} Shipping is calculated at checkout. Orders are currently accepted for delivery within India; review the shipping charge and total before payment.
       </p>
 
       {/* Stock Status Indicator */}
@@ -263,8 +263,8 @@ export function ProductActions({ product }: ProductActionsProps) {
         <div className="flex items-start gap-3">
           <Truck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-zinc-900">International Delivery</p>
-            <p className="text-[11px] text-zinc-500">Delivery estimates depend on your destination and shipping service. Casaio will confirm an estimate once arrangements are available for your address.</p>
+            <p className="text-xs font-semibold text-zinc-900">Delivery within India</p>
+            <p className="text-[11px] text-zinc-500">Shipping charges are shown at checkout. Delivery timing depends on the arrangements available for your address.</p>
           </div>
         </div>
 
@@ -272,7 +272,7 @@ export function ProductActions({ product }: ProductActionsProps) {
           <RefreshCw className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
             <p className="text-xs font-semibold text-zinc-900">Returns &amp; Refunds</p>
-            <p className="text-[11px] text-zinc-500">Eligibility and arrangements are not fully specified yet. See the <Link className="underline" href="/returns-refunds">current policy</Link> and contact Casaio before arranging a return.</p>
+            <p className="text-[11px] text-zinc-500">Return requests are due within 7 days of carrier-confirmed delivery and are reviewed for eligibility. See the <Link className="underline" href="/returns-refunds">Returns &amp; Refunds policy</Link>.</p>
           </div>
         </div>
       </div>

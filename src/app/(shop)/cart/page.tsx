@@ -14,7 +14,7 @@ import { getTaxPresentation } from '@/lib/orders/tax-presentation';
 export default function CartPage() {
   const { formatPrice, region } = useCurrency();
   const taxPresentation = getTaxPresentation(region.code);
-  const { items, itemCount, subtotal, shipping, total, updateQuantity, removeItem, clearCart } = useCart();
+  const { items, itemCount, subtotal, updateQuantity, removeItem, clearCart } = useCart();
 
   if (items.length === 0) {
     return (
@@ -26,7 +26,7 @@ export default function CartPage() {
             </div>
             <h1 className="font-serif text-3xl font-bold text-zinc-950">Your Cart is Empty</h1>
             <p className="text-sm text-zinc-500 leading-relaxed">
-              You haven&apos;t added any artisanal furnishings to your collection yet. Discover verified drops from curated makers worldwide.
+              You haven&apos;t added any artisanal furnishings to your collection yet. Discover products available for delivery within India.
             </p>
             <div className="pt-2">
               <Link href="/products">
@@ -166,8 +166,8 @@ export default function CartPage() {
               <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60">
                 <Truck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold text-zinc-900">International Delivery</p>
-                  <p className="text-[11px] text-zinc-500">Estimates depend on destination and shipping service.</p>
+                  <p className="font-semibold text-zinc-900">Delivery within India</p>
+                  <p className="text-[11px] text-zinc-500">Shipping charge is calculated at checkout. Delivery timing depends on the arrangements available for your address.</p>
                 </div>
               </div>
               <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60">
@@ -189,16 +189,14 @@ export default function CartPage() {
 
               <div className="space-y-3 py-5 text-xs text-zinc-600 border-b border-zinc-200">
                 <div className="flex justify-between">
-                  <span>Subtotal ({itemCount} items)</span>
+                  <span>Items subtotal ({itemCount} items)</span>
                   <span className="font-serif font-bold text-zinc-900 text-sm">
                     {formatPrice(subtotal)}
                   </span>
                 </div>
                 <div className="flex justify-between">
                   <span>Shipping charge</span>
-                  <span className="text-emerald-700 font-semibold uppercase">
-                    {shipping === 0 ? 'Complimentary' : formatPrice(shipping)}
-                  </span>
+                  <span className="text-zinc-600 font-semibold">Calculated at checkout</span>
                 </div>
                 <div className="flex justify-between">
                   <span>{taxPresentation.cartTaxLabel}</span>
@@ -208,9 +206,9 @@ export default function CartPage() {
 
               {/* Total Row */}
               <div className="py-4 flex justify-between items-baseline">
-                <span className="font-serif text-base font-bold text-zinc-950">Grand Total</span>
+                <span className="font-serif text-base font-bold text-zinc-950">Items total before shipping</span>
                 <span className="font-serif text-2xl font-bold text-zinc-950">
-                    {formatPrice(total)}
+                    {formatPrice(subtotal)}
                 </span>
               </div>
 

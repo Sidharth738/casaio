@@ -13,7 +13,7 @@ export const AnnouncementBar: React.FC = () => {
 
         <div className="w-full md:w-auto text-center flex items-center justify-center gap-2">
           <Link href="/shipping-policy" className="hover:text-white">
-            International shipping arrangements vary by destination
+            Shipping within India · charge shown at checkout
           </Link>
           <span className="hidden sm:inline text-zinc-600">|</span>
           <span className="hidden sm:inline text-orange-400 font-mono tracking-wider font-semibold">

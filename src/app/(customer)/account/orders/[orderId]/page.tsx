@@ -286,7 +286,7 @@ export default function OrderDetailPage() {
               <div className="absolute -left-6 top-0.5 w-3 h-3 rounded-full bg-zinc-950 ring-4 ring-white" />
               <p className="text-xs font-bold text-zinc-900">Order Confirmed</p>
               <p className="text-xs text-zinc-600 mt-0.5">
-                Order received. Shipping arrangements and delivery estimates depend on your destination and shipping service.
+                Order received. Shipment status and any tracking details recorded for this order are shown below.
               </p>
               <p className="text-[10px] text-zinc-400 font-mono mt-1">
                 {formatDate(order.createdAt)}
@@ -469,7 +469,7 @@ export default function OrderDetailPage() {
             <div className="flex justify-between text-zinc-600">
               <span>Shipping charge</span>
               <span className="text-emerald-700 font-bold uppercase text-[11px]">
-                {order.pricing.shippingFee > 0 ? formatCurrency(order.pricing.shippingFee) : 'Complimentary'}
+                {order.pricing.shippingFee > 0 ? formatCurrency(order.pricing.shippingFee) : 'No shipping charge recorded'}
               </span>
             </div>
 

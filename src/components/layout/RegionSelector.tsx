@@ -1,7 +1,7 @@
 'use client';
 
 import { Globe2 } from 'lucide-react';
-import { REGIONS } from '@/lib/currency';
+import { INITIAL_LAUNCH_COUNTRIES } from '@/lib/currency';
 import { useCurrency } from '@/hooks/useCurrency';
 
 export function RegionSelector() {
@@ -17,7 +17,7 @@ export function RegionSelector() {
         onChange={(event) => setRegion(event.target.value)}
         className="max-w-[118px] cursor-pointer appearance-none bg-transparent pr-0 font-semibold outline-none"
       >
-        {REGIONS.map((option) => (
+        {INITIAL_LAUNCH_COUNTRIES.map((option) => (
           <option key={option.code} value={option.code}>
             {option.name} ({option.currency})
           </option>

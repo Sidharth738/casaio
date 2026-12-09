@@ -1,5 +1,5 @@
 export const BASE_CURRENCY = 'INR' as const;
-export const DEFAULT_REGION_CODE = 'US' as const;
+export const DEFAULT_REGION_CODE = 'IN' as const;
 export const EXCHANGE_RATE_MAX_AGE_MS = 25 * 60 * 60 * 1000;
 export const EXCHANGE_RATE_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 

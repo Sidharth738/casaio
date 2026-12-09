@@ -122,7 +122,7 @@ export default function OrderConfirmationPage() {
               <div>
                 <p className="text-xs font-semibold text-zinc-900">Current Status</p>
                   <p className="text-[11px] text-zinc-500">
-                  {isConfirmed ? 'Order confirmed. Shipping arrangements depend on your destination and shipping service.' : 'Order fulfillment will proceed after payment confirmation'}
+                  {isConfirmed ? 'Order confirmed. Shipping arrangements are handled manually for delivery within India; available updates will appear in your account.' : 'Order fulfillment will proceed after payment confirmation'}
                 </p>
               </div>
             </div>
@@ -218,7 +218,7 @@ export default function OrderConfirmationPage() {
               )}
               <div className="flex justify-between text-zinc-600">
                 <span>Shipping charge</span>
-                <span className="text-emerald-700 font-bold uppercase text-[11px]">Free</span>
+                <span className="text-zinc-600 font-medium text-[11px]">No shipping charge recorded</span>
               </div>
               <div className="pt-3 border-t border-zinc-200 flex justify-between items-baseline font-bold text-zinc-950">
                 <span className="font-serif text-base">{order.payment.status === 'captured' ? 'Total Amount Paid' : 'Order Total'}</span>

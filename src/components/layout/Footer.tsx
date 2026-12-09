@@ -20,7 +20,7 @@ export function Footer() {
             <div>
               <h2 className="text-sm font-semibold text-white">Shipping Information</h2>
               <p className="text-xs text-zinc-400 mt-1">
-                Delivery estimates depend on your destination and shipping service. Check your account for order updates.
+                Orders are currently accepted for delivery within India. Shipping charges appear at checkout; delivery timing depends on arrangements made for the order.
               </p>
             </div>
           </div>
@@ -44,7 +44,7 @@ export function Footer() {
             <div>
               <h2 className="text-sm font-semibold text-white">Returns &amp; Refunds</h2>
               <p className="text-xs text-zinc-400 mt-1">
-                Eligibility and return arrangements are not fully specified yet. Review the policy before arranging a return.
+                Submit a return request within 7 days of carrier-confirmed delivery. Eligibility is reviewed by Casaio; refunds are handled manually.
               </p>
             </div>
           </div>
