@@ -112,7 +112,7 @@ export default async function HomePage() {
                 </Link>
                 <Link href="/seller/register">
                   <Button size="lg" variant="outline">
-                    Become A Verified Seller
+                    Apply as a Seller
                   </Button>
                 </Link>
               </div>
@@ -120,8 +120,8 @@ export default async function HomePage() {
               {/* Assurance Metrics */}
               <div className="pt-6 border-t border-zinc-200/80 grid grid-cols-3 gap-6 max-w-md">
                 <div>
-                  <p className="font-serif text-2xl font-bold text-zinc-900">100%</p>
-                  <p className="text-xs text-zinc-500 mt-0.5">Authenticity Vetted</p>
+                  <p className="font-serif text-2xl font-bold text-zinc-900">Casaio</p>
+                  <p className="text-xs text-zinc-500 mt-0.5">Curated home selections</p>
                 </div>
                 <div>
                   <p className="font-serif text-2xl font-bold text-zinc-900">Razorpay</p>
@@ -157,8 +157,8 @@ export default async function HomePage() {
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div>
-                      <p className="text-xs font-semibold text-zinc-900">Casaio Quality Guarantee</p>
-                      <p className="text-[11px] text-zinc-500">Every item dispatched with certified multi-point inspection.</p>
+                      <p className="text-xs font-semibold text-zinc-900">Product information</p>
+                      <p className="text-[11px] text-zinc-500">Review product descriptions and options on each listing.</p>
                     </div>
                   </div>
                 </div>

@@ -10,7 +10,7 @@ interface ReviewCardProps {
 
 /**
  * Displays a single customer review card with rating, headline, body,
- * verified-purchase badge, and optional seller response.
+ * order-linked review label, and optional seller response.
  */
 export function ReviewCard({ review }: ReviewCardProps) {
   const initials = (review.userName || 'C')
@@ -50,11 +50,11 @@ export function ReviewCard({ review }: ReviewCardProps) {
         <ReviewStars rating={review.rating} size="w-3.5 h-3.5" />
       </div>
 
-      {/* Verified badge */}
+      {/* Order association label */}
       {review.isVerifiedPurchase && (
         <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
           <ShieldCheck className="w-3 h-3" />
-          Verified Purchase
+          Order-linked review
         </div>
       )}
 

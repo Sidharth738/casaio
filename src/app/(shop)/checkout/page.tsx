@@ -915,7 +915,7 @@ export default function CheckoutPage() {
             </div>
             <div className="flex items-center gap-2 text-xs text-zinc-600 bg-white px-3.5 py-1.5 rounded-full border border-zinc-200/80 shadow-2xs self-start sm:self-auto">
               <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              <span>Casaio Buyer Protection Guarantee</span>
+              <span>Pay online with Razorpay</span>
             </div>
           </div>
 

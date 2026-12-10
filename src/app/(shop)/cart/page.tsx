@@ -154,13 +154,13 @@ export default function CartPage() {
               })}
             </div>
 
-            {/* Guarantees Box */}
+            {/* Shopping information */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-6 text-xs text-zinc-600">
               <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60">
                 <ShieldCheck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-semibold text-zinc-900">100% Quality Vetted</p>
-                  <p className="text-[11px] text-zinc-500">Inspected prior to dispatch.</p>
+                  <p className="font-semibold text-zinc-900">Cart details</p>
+                  <p className="text-[11px] text-zinc-500">Review products and quantities before checkout.</p>
                 </div>
               </div>
               <div className="flex items-start gap-2.5 p-3 rounded-xl bg-zinc-50 border border-zinc-200/60">

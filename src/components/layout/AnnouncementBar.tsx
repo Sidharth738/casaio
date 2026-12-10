@@ -8,7 +8,7 @@ export const AnnouncementBar: React.FC = () => {
       <div className="max-w-7xl mx-auto flex items-center justify-between">
         <div className="hidden md:flex items-center gap-2 text-zinc-400">
           <Sparkles className="w-3.5 h-3.5 text-orange-500" />
-          <span>Curated dropshipping collections directly from certified artisans.</span>
+          <span>Browse curated home and décor collections from Casaio.</span>
         </div>
 
         <div className="w-full md:w-auto text-center flex items-center justify-center gap-2">

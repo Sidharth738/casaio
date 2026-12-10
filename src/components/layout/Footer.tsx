@@ -54,9 +54,9 @@ export function Footer() {
               <ShieldCheck className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">Verified Dropshippers</h2>
+              <h2 className="text-sm font-semibold text-white">Casaio Marketplace</h2>
               <p className="text-xs text-zinc-400 mt-1">
-                Every supplier and artisan is rigorously vetted for quality and authenticity.
+                Browse products listed by suppliers on Casaio.
               </p>
             </div>
           </div>

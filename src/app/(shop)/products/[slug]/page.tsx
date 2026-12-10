@@ -197,7 +197,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
               </p>
             )}
 
-            {/* Purchasing, Variants, Quantity & Guarantees */}
+            {/* Product purchasing options */}
             <ProductActions product={product} />
 
             {/* Product Specifications & Details */}

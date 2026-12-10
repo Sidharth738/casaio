@@ -250,13 +250,13 @@ export function ProductActions({ product }: ProductActionsProps) {
         )}
       </div>
 
-      {/* Trust & Guarantee Badges */}
+      {/* Product and order information */}
       <div className="pt-4 border-t border-zinc-200/80 space-y-3">
         <div className="flex items-start gap-3">
           <ShieldCheck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-zinc-900">Casaio Verified Artisan Guarantee</p>
-            <p className="text-[11px] text-zinc-500">Every consignment is inspected for finish quality and authentic materials prior to dispatch.</p>
+            <p className="text-xs font-semibold text-zinc-900">Product details</p>
+            <p className="text-[11px] text-zinc-500">Review the listed product information and selected options before ordering.</p>
           </div>
         </div>
 

@@ -5,6 +5,7 @@ import Module from 'node:module';
 import { resolve } from 'node:path';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
 import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
+import { NextRequest } from 'next/server';
 
 const originalResolveFilename = Module._resolveFilename;
 const originalLoad = Module._load;
@@ -43,9 +44,11 @@ Module._load = function (request, ...args) {
 const { POST: paymentWebhook } = await import('@/app/api/payment/webhook/route');
 const { processInboxEvent, recoverWebhookBatch, WebhookRecoveryBatchInterrupted } = await import('@/lib/payment/razorpay-webhook-processing');
 const { persistRazorpayWebhookInboxEvent } = await import('@/lib/payment/razorpay-webhook-inbox');
+const { transitionRefundAttempt } = await import('@/lib/payment/refund-attempts');
 const { POST: recoverRoute } = await import('@/app/api/admin/refund-webhook-review/recover/route');
 const { GET: inboxReviewGet, POST: inboxReviewPost } = await import('@/app/api/admin/webhook-inbox/route');
 const { POST: cancelOrder } = await import('@/app/api/orders/[orderId]/cancel/route');
+const { POST: adminCancelOrder } = await import('@/app/api/admin/orders/[orderId]/cancel/route');
 const { POST: updateFulfillment } = await import('@/app/api/seller/orders/[orderId]/fulfillment/route');
 Module._resolveFilename = originalResolveFilename;
 Module._load = originalLoad;
@@ -61,6 +64,20 @@ let records;
 let operations;
 let queue;
 let authenticatedUserId = userId;
+
+async function markAttemptAsPreviouslySubmitted() {
+  const attempt = [...records.entries()].find(([path]) => path.startsWith(`orders/${orderId}/refundAttempts/`))?.[1];
+  assert.ok(attempt, 'a cancellation attempt must exist before simulating historical provider evidence');
+  if (attempt.state === 'not_submitted') {
+    const started = await transitionRefundAttempt(orderId, attempt.id, 'submission_unknown');
+    assert.equal(started.kind, 'transitioned');
+    const identified = await transitionRefundAttempt(orderId, attempt.id, 'provider_identified', {
+      paymentId, amount: attempt.amount, currency: 'INR', refundId, status: 'pending',
+      receipt: attempt.requestBody.receipt, orderNote: orderId,
+    });
+    assert.equal(identified.kind, 'transitioned');
+  }
+}
 
 function initialOrder(overrides = {}) {
   return {
@@ -211,6 +228,7 @@ function createHarness(order = initialOrder(), products = { 'product-local': { s
     [`checkoutRequests/_active_razorpay_${userId}`, { orderId }],
     [`checkoutRequests/_checkout_coord_${userId}`, { orderId }],
     [`users/${userId}`, { role: 'customer', status: 'active' }],
+    ['users/admin-refund-local', { role: 'admin', status: 'active' }],
     ['users/another-customer', { role: 'customer', status: 'active' }],
     ['users/seller-alpha', { role: 'seller', status: 'active' }],
     ['sellers/seller-alpha', { status: 'approved', storeName: 'Alpha Store' }],
@@ -312,6 +330,12 @@ function cancelRequest(session = 'local-session') {
   return { cookies: { get: (name) => name === 'casaio_session' ? { value: session } : undefined } };
 }
 
+async function beginPreviouslySubmittedCancellation() {
+  const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
+  await markAttemptAsPreviouslySubmitted();
+  return response;
+}
+
 async function deliverRefund(event, status = event === 'refund.processed' ? 'processed' : 'failed', id = refundId, overrides = {}, invalidSignature = false) {
   return paymentWebhook(webhookRequest(event, {
     id, payment_id: paymentId, amount: 12_500, currency: 'INR', status, receipt: `cancel_${orderId}`, notes: { orderId }, ...overrides,
@@ -320,6 +344,7 @@ async function deliverRefund(event, status = event === 'refund.processed' ? 'pro
 
 beforeEach(() => {
   mock.restoreAll();
+  mock.method(globalThis, 'fetch', async () => { throw new Error('Network access is disabled in this test.'); });
   setTestConfig();
   providerStatus = 'pending';
   providerRefunds = [];
@@ -376,135 +401,76 @@ test('refund events arriving before the cancellation transaction stores the refu
   assert.equal(harness.order().payment.status, 'captured');
 });
 
-test('an early signed refund webhook requests retry and completes after the refund ID is persisted', async () => {
+test('customer cancellation records manual review and never submits a refund', async () => {
   const harness = createHarness();
-  let earlyWebhookResponse;
-  beforeRefundResponse = async () => {
-    // Cancellation and attempt are reserved, but the refund ID is not persisted yet.
-    earlyWebhookResponse = await deliverRefund('refund.processed');
-  };
   const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(earlyWebhookResponse.status, 503);
+  const body = await response.json();
   assert.equal(response.status, 202);
-  assert.equal(harness.order().payment.status, 'refund_pending');
-  assert.equal(harness.attempts()[0].state, 'provider_identified');
-  const inbox = () => harness.values('razorpayWebhookEvents/').find((row) => row.state);
-  assert.equal(inbox().state, 'waiting_for_mapping');
-  assert.equal((await deliverRefund('refund.processed')).status, 200);
-  assert.equal(inbox().generation, 1);
-  assert.equal(harness.product().stock, 4);
-  const due = inbox().testRecoveryAt.getTime();
-  mock.method(Date, 'now', () => due);
-  const recovery = await recoverWebhookBatch('test');
-  assert.equal(recovery.selected, 1);
-  assert.deepEqual(recovery.counts, { completed: 1, skipped: 0, busy: 0, waiting: 0, conflicting: 0, failed: 0 });
-  assert.equal(inbox().state, 'applied');
-  assert.equal((await deliverRefund('refund.processed')).status, 200);
-  assert.equal(inbox().generation, 2);
-  const emptyRecovery = await recoverWebhookBatch('test');
-  assert.equal(emptyRecovery.selected, 0);
-  assert.deepEqual(emptyRecovery.counts, { completed: 0, skipped: 0, busy: 0, waiting: 0, conflicting: 0, failed: 0 });
-  const duplicateCancellation = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(duplicateCancellation.status, 200);
-  assert.equal(harness.order().payment.status, 'refunded');
-  assert.equal(harness.order().orderStatus, 'cancelled');
-  assert.equal(harness.product().stock, 5);
-  assert.equal(harness.attempts()[0].state, 'succeeded');
-});
-
-test('provider refund failure does not cancel the order or release inventory', async () => {
-  const harness = createHarness();
-  providerStatus = 'failed';
-  const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(response.status, 409);
-  assert.equal(harness.order().orderStatus, 'confirmed');
-  assert.equal(harness.order().cancellationStatus, 'failed');
-  assert.equal(harness.order().payment.status, 'refund_failed');
-  assert.equal(harness.product().stock, 4);
-});
-
-test('pre-shipment captured online cancellation persists a refund and restores inventory only after processed evidence', async () => {
-  const harness = createHarness();
-  providerStatus = 'processed';
-  const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(response.status, 200);
-  assert.equal(harness.order().orderStatus, 'cancelled');
-  assert.equal(harness.order().cancellationStatus, 'completed');
-  assert.equal(harness.order().payment.status, 'refunded');
-  assert.equal(harness.order().payment.razorpayRefundId, refundId);
-  assert.equal(harness.product().stock, 5);
-  assert.equal(harness.attempts().length, 1);
-  assert.equal(harness.attempts()[0].state, 'succeeded');
-  assert.equal(providerPostRequests[0].options.headers['X-Refund-Idempotency'], harness.attempts()[0].idempotencyKey);
-  assert.equal(providerPostRequests[0].body, harness.attempts()[0].requestBodyJson);
-});
-
-test('a timed-out refund remains unresolved and a retry reuses the exact idempotency key and body', async () => {
-  const harness = createHarness();
-  beforeRefundResponse = async () => { throw new Error('synthetic network timeout'); };
-  const first = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(first.status, 202);
+  assert.equal(body.manualReviewRequired, true);
+  assert.equal(body.refundSubmitted, false);
+  assert.match(body.message, /No refund has been submitted/);
+  assert.equal(providerPostRequests.length, 0);
   assert.equal(harness.order().orderStatus, 'confirmed');
   assert.equal(harness.order().cancellationStatus, 'processing');
   assert.equal(harness.order().payment.status, 'captured');
-  assert.equal(harness.order().payment.reconciliationRequired, true);
-  assert.equal(harness.product().stock, 4);
-  assert.equal(harness.attempts()[0].state, 'submission_unknown');
-  const firstKey = providerPostRequests[0].options.headers['X-Refund-Idempotency'];
-  const firstBody = providerPostRequests[0].body;
-
-  beforeRefundResponse = undefined;
-  const retry = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(retry.status, 202);
-  assert.equal(providerPostRequests.length, 2);
-  assert.equal(providerPostRequests[1].options.headers['X-Refund-Idempotency'], firstKey);
-  assert.equal(providerPostRequests[1].body, firstBody);
-  assert.equal(harness.attempts()[0].state, 'provider_identified');
-  assert.equal(harness.order().payment.status, 'refund_pending');
+  assert.equal(harness.order().payment.razorpayRefundId, undefined);
+  assert.equal(harness.order().payment.refundedAmountPaise, undefined);
+  assert.equal(harness.attempts().length, 1);
+  assert.equal(harness.attempts()[0].state, 'not_submitted');
+  assert.equal(harness.attempts()[0].submissionStartedAt, undefined);
   assert.equal(harness.product().stock, 4);
 });
 
-test('an existing matching provider refund is reconciled without another submission', async () => {
+test('admin cancellation records the same manual review without submitting a refund', async () => {
   const harness = createHarness();
-  providerAmountRefunded = 12_500;
-  providerRefunds = [{
-    id: refundId, payment_id: paymentId, amount: 12_500, currency: 'INR',
-    status: 'processed', receipt: `cancel_${orderId}`,
-  }];
+  authenticatedUserId = 'admin-refund-local';
+  const request = new NextRequest(`http://casaio.test/api/admin/orders/${orderId}/cancel`, {
+    method: 'POST',
+    headers: { cookie: 'casaio_session=admin-session', 'Content-Type': 'application/json', 'Idempotency-Key': 'admin-cancel-refund-12345' },
+    body: JSON.stringify({ reason: 'Customer cancellation approved for manual review' }),
+  });
+  const response = await adminCancelOrder(request, { params: Promise.resolve({ orderId }) });
+  const body = await response.json();
+  assert.equal(response.status, 202);
+  assert.equal(body.refundSubmitted, false);
+  assert.equal(providerPostRequests.length, 0);
+  assert.equal(harness.order().orderStatus, 'confirmed');
+  assert.equal(harness.order().cancellationStatus, 'processing');
+  assert.equal(harness.order().payment.status, 'captured');
+  assert.equal(harness.attempts().length, 1);
+  assert.equal(harness.attempts()[0].state, 'not_submitted');
+  assert.equal(harness.product().stock, 4);
+  assert.equal(harness.values(`orders/${orderId}/adminCancellationActions/`).length, 1);
+});
+
+test('a Razorpay cancellation retry reuses the one not-submitted review record', async () => {
+  const harness = createHarness();
+  const first = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
+  const firstAttempt = harness.attempts()[0];
+  const retry = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
+  assert.equal(first.status, 202);
+  assert.equal(retry.status, 202);
+  assert.equal(harness.attempts().length, 1);
+  assert.equal(harness.attempts()[0].id, firstAttempt.id);
+  assert.equal(harness.attempts()[0].state, 'not_submitted');
+  assert.equal(harness.order().payment.status, 'captured');
+  assert.equal(providerPostRequests.length, 0);
+  assert.equal(harness.product().stock, 4);
+});
+
+test('repeating cancellation after verified refund evidence does not rewrite that evidence', async () => {
+  const harness = createHarness();
+  await beginPreviouslySubmittedCancellation();
+  assert.equal((await deliverRefund('refund.processed')).status, 200);
+  const beforeOrder = structuredClone(harness.order());
+  const beforeAttempt = structuredClone(harness.attempts()[0]);
+  const beforeProduct = structuredClone(harness.product());
   const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
   assert.equal(response.status, 200);
+  assert.deepEqual(harness.order(), beforeOrder);
+  assert.deepEqual(harness.attempts()[0], beforeAttempt);
+  assert.deepEqual(harness.product(), beforeProduct);
   assert.equal(providerPostRequests.length, 0);
-  assert.equal(harness.order().payment.status, 'refunded');
-  assert.equal(harness.order().orderStatus, 'cancelled');
-  assert.equal(harness.product().stock, 5);
-});
-
-test('an unrelated prior refund fails closed for manual reconciliation', async () => {
-  const harness = createHarness();
-  providerAmountRefunded = 1;
-  providerRefunds = [{
-    id: 'rfnd_other', payment_id: paymentId, amount: 1, currency: 'INR',
-    status: 'processed', receipt: 'manual-refund',
-  }];
-  const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(response.status, 202);
-  assert.equal((await response.json()).reconciliationRequired, true);
-  assert.equal(providerPostRequests.length, 0);
-  assert.equal(harness.order().payment.reconciliationReason, 'refund_balance_uncertain');
-  assert.equal(harness.order().orderStatus, 'confirmed');
-  assert.equal(harness.product().stock, 4);
-});
-
-test('a mismatch in captured payment amount fails closed before refund submission', async () => {
-  const harness = createHarness();
-  providerPaymentAmount = 12_499;
-  const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
-  assert.equal(response.status, 202);
-  assert.equal((await response.json()).reconciliationRequired, true);
-  assert.equal(providerPostRequests.length, 0);
-  assert.equal(harness.order().payment.reconciliationReason, 'refund_balance_uncertain');
-  assert.equal(harness.order().payment.status, 'captured');
-  assert.equal(harness.product().stock, 4);
 });
 
 test('shipped, delivered, uncaptured, and foreign-customer orders cannot be cancelled', async (t) => {
@@ -542,10 +508,8 @@ test('duplicate and concurrent cancellation requests share one durable attempt',
   ]);
   assert.ok(responses.every((response) => response.status === 202));
   assert.equal(harness.attempts().length, 1);
-  assert.ok(providerPostRequests.length >= 1 && providerPostRequests.length <= 2);
-  assert.ok(providerPostRequests.every((request) => request.options.headers['X-Refund-Idempotency'] ===
-    harness.attempts()[0].idempotencyKey));
-  assert.ok(providerPostRequests.every((request) => request.body === harness.attempts()[0].requestBodyJson));
+  assert.equal(harness.attempts()[0].state, 'not_submitted');
+  assert.equal(providerPostRequests.length, 0);
   assert.equal(harness.product().stock, 4);
 });
 
@@ -662,7 +626,7 @@ test('cancellation preserves manually inactive and out-of-stock product statuses
 
 test('pending refund holds cancellation and inventory until processed webhook, then restores once', async () => {
   const harness = createHarness();
-  const response = await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
+  const response = await beginPreviouslySubmittedCancellation();
   assert.equal(response.status, 202);
   assert.equal(harness.order().orderStatus, 'confirmed');
   assert.equal(harness.order().cancellationStatus, 'processing');
@@ -682,7 +646,7 @@ test('pending refund holds cancellation and inventory until processed webhook, t
 
 test('failed refund webhook ends processing without restoring inventory', async () => {
   const harness = createHarness();
-  assert.equal((await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) })).status, 202);
+  assert.equal((await beginPreviouslySubmittedCancellation()).status, 202);
   assert.equal((await deliverRefund('refund.failed')).status, 200);
   assert.equal(harness.order().cancellationStatus, 'failed');
   assert.equal(harness.order().payment.status, 'refund_failed');
@@ -694,7 +658,7 @@ test('failed refund webhook ends processing without restoring inventory', async 
 
 test('duplicate and out-of-order durable refund webhooks cannot regress terminal attempt state', async () => {
   const harness = createHarness();
-  assert.equal((await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) })).status, 202);
+  assert.equal((await beginPreviouslySubmittedCancellation()).status, 202);
 
   assert.equal((await deliverRefund('refund.processed')).status, 200);
   assert.equal(harness.values('razorpayWebhookEvents/').filter((event) => event?.state && event.eventType === 'refund.processed').length, 1);
@@ -774,7 +738,7 @@ test('incomplete signed refund payload is retained for manual review without fin
 
 test('durable refund webhook requires matching provider ID, payment, amount, and currency', async () => {
   const harness = createHarness();
-  assert.equal((await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) })).status, 202);
+  assert.equal((await beginPreviouslySubmittedCancellation()).status, 202);
 
   assert.equal((await deliverRefund('refund.processed', 'processed', 'rfnd-unrelated')).status, 200);
   assert.equal((await deliverRefund('refund.processed', 'processed', refundId, { payment_id: 'pay-unrelated' })).status, 200);
@@ -788,7 +752,7 @@ test('durable refund webhook requires matching provider ID, payment, amount, and
 
 test('invalid refund webhook signature cannot update a durable attempt', async () => {
   const harness = createHarness();
-  assert.equal((await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) })).status, 202);
+  assert.equal((await beginPreviouslySubmittedCancellation()).status, 202);
 
   const response = await deliverRefund('refund.processed', 'processed', refundId, {}, true);
   assert.equal(response.status, 400);
@@ -806,7 +770,7 @@ test('early refund events are retried while permanently unmatched payment events
 
 test('a missing active-attempt pointer cannot fall through to legacy order-only reconciliation', async () => {
   const harness = createHarness();
-  assert.equal((await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) })).status, 202);
+  assert.equal((await beginPreviouslySubmittedCancellation()).status, 202);
   delete harness.order().payment.activeRefundAttemptId;
 
   const response = await deliverRefund('refund.processed');
@@ -818,7 +782,7 @@ test('a missing active-attempt pointer cannot fall through to legacy order-only 
 
 test('a nonterminal attempt-state mismatch remains retryable instead of acknowledging the event', async () => {
   const harness = createHarness();
-  assert.equal((await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) })).status, 202);
+  assert.equal((await beginPreviouslySubmittedCancellation()).status, 202);
   const attempt = harness.attempts()[0];
   Object.assign(attempt, { state: 'not_submitted' });
   delete attempt.submissionStartedAt;
@@ -974,7 +938,7 @@ test('opposite terminal evidence requires review in both orders and never repeat
   for (const first of ['refund.failed', 'refund.processed']) {
     mock.restoreAll();
     const harness = createHarness();
-    await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
+    await beginPreviouslySubmittedCancellation();
     await deliverRefund(first);
     const stock = harness.product().stock;
     const saved = structuredClone(harness.attempts()[0]);
@@ -1019,7 +983,7 @@ test('bounded recovery services abandoned leases without delivery and leaves fut
 
 test('malformed and mismatched association evidence cannot be dropped during normalization or replay', async () => {
   const harness = createHarness();
-  await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
+  await beginPreviouslySubmittedCancellation();
   await deliverRefund('refund.processed', 'processed', refundId, { receipt: { invalid: true } });
   await deliverRefund('refund.processed', 'processed', refundId, { receipt: 'wrong-receipt' });
   const rows = harness.values('razorpayWebhookEvents/').filter((row) => row.state);
@@ -1268,7 +1232,7 @@ test('legacy operator view scans across v2 pages and paginates read-only receipt
 
 test('a second delivery identity for the same processed refund is a business duplicate', async () => {
   const harness = createHarness();
-  await cancelOrder(cancelRequest(), { params: Promise.resolve({ orderId }) });
+  await beginPreviouslySubmittedCancellation();
   await deliverRefund('refund.processed');
   const event = webhookRequest('refund.processed', {
     id: refundId, payment_id: paymentId, amount: 12_500, currency: 'INR', status: 'processed',

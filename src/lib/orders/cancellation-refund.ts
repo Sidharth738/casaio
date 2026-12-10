@@ -22,6 +22,14 @@ function providerEvidence(refund: ProviderRefund): VerifiedRefundEvidence | null
 }
 
 function refundResponse(kind: string) {
+  if (kind === 'manual_review_required') return NextResponse.json({
+    success: true,
+    cancellationRequested: true,
+    manualReviewRequired: true,
+    refundSubmitted: false,
+    message: 'Your cancellation request has been recorded for manual review. No refund has been submitted, and the order is not yet cancelled. Casaio will update you after review.',
+    paymentStatus: 'captured',
+  }, { status: 202, headers: { 'Cache-Control': 'no-store' } });
   if (kind === 'succeeded' || kind === 'already_applied') return NextResponse.json({ success: true, message: 'Order cancelled and refund confirmed.', paymentStatus: 'refunded' });
   if (kind === 'failed') return NextResponse.json({ error: 'Razorpay confirmed that the refund failed. The order remains active; contact support.' }, { status: 409 });
   if (kind === 'reconciliation_required') return NextResponse.json({ success: false, reconciliationRequired: true, message: 'Your refund outcome needs review. Do not submit another payment or refund request.', paymentStatus: 'captured' }, { status: 202, headers: { 'Cache-Control': 'no-store' } });
@@ -57,19 +65,6 @@ export async function processOnlineCancellation(orderId: string, customerId: str
   const previewPayment = preview.data()?.payment;
   if (previewPayment?.method !== 'razorpay') return null;
 
-  let configuration;
-  try {
-    configuration = getRazorpayConfiguration();
-  } catch (error: unknown) {
-    if (error instanceof RazorpayConfigurationError) {
-      return NextResponse.json({ error: 'Payment configuration is invalid' }, { status: 503 });
-    }
-    throw error;
-  }
-  if (configuration.mode === 'simulation' || previewPayment.razorpayPaymentId?.startsWith('pay_sim_')) {
-    return NextResponse.json({ error: 'Simulated payments cannot be refunded through Razorpay.' }, { status: 409 });
-  }
-
   const reservation = await reserveCancellationRefundAttempt(orderId, customerId, undefined, actor);
   if (reservation.kind === 'not_found') return NextResponse.json({ error: 'Order not found' }, { status: 404 });
   if (reservation.kind === 'invalid_amount') return NextResponse.json({ error: 'Order amount requires support review.' }, { status: 409 });
@@ -77,8 +72,16 @@ export async function processOnlineCancellation(orderId: string, customerId: str
   if (reservation.kind === 'inconsistent' || reservation.kind === 'invalid_request') {
     return NextResponse.json({ error: 'Cancellation requires support review.' }, { status: 409 });
   }
-  let attempt = reservation.attempt;
-  if (attempt.state === 'succeeded') return refundResponse('succeeded');
+  const attempt = reservation.attempt;
+  if (attempt.state === 'not_submitted') return refundResponse('manual_review_required');
+  if (attempt.state === 'succeeded') {
+    const current = (await orderRef.get()).data();
+    const payment = current?.payment;
+    return current?.orderStatus === 'cancelled' && current.cancellationStatus === 'completed' &&
+      payment?.status === 'refunded' && payment.razorpayRefundId === attempt.providerRefundId
+      ? refundResponse('succeeded')
+      : refundResponse('reconciliation_required');
+  }
   if (attempt.state === 'failed') return refundResponse('failed');
   if (attempt.state === 'provider_identified') {
     const current = (await orderRef.get()).data();
@@ -103,6 +106,22 @@ export async function processOnlineCancellation(orderId: string, customerId: str
         : 'reconciliation_required');
     }
     return refundResponse('provider_identified');
+  }
+
+  // Initial launch policy is manual refund processing. Existing attempts that
+  // may have been submitted by an older application version remain read-only
+  // reconcilable below, but this route must never submit another refund.
+  let configuration;
+  try {
+    configuration = getRazorpayConfiguration();
+  } catch (error: unknown) {
+    if (error instanceof RazorpayConfigurationError) {
+      return refundResponse('reconciliation_required');
+    }
+    throw error;
+  }
+  if (configuration.mode === 'simulation' || attempt.paymentId.startsWith('pay_sim_')) {
+    return refundResponse('reconciliation_required');
   }
 
   const razorpay = new Razorpay({ key_id: configuration.keyId, key_secret: configuration.keySecret });
@@ -144,11 +163,6 @@ export async function processOnlineCancellation(orderId: string, customerId: str
         await markRefundReconciliationRequired(orderId, attempt.id, 'refund_provider_data_invalid');
         return refundResponse('reconciliation_required');
       }
-      if (attempt.state === 'not_submitted') {
-        const started = await transitionRefundAttempt(orderId, attempt.id, 'submission_unknown');
-        if (started.kind !== 'transitioned' && started.kind !== 'already_applied') return refundResponse('reconciliation_required');
-        attempt = started.attempt;
-      }
       const state = evidence.status === 'pending' ? 'provider_identified' : evidence.status === 'processed' ? 'succeeded' : 'failed';
       const applied = await transitionRefundAttempt(orderId, attempt.id, state, evidence);
       return refundResponse(applied.kind === 'transitioned' || applied.kind === 'already_applied'
@@ -159,40 +173,8 @@ export async function processOnlineCancellation(orderId: string, customerId: str
       await markRefundReconciliationRequired(orderId, attempt.id, 'refund_balance_uncertain');
       return refundResponse('reconciliation_required');
     }
-
-    if (attempt.state === 'not_submitted') {
-      const started = await transitionRefundAttempt(orderId, attempt.id, 'submission_unknown');
-      if (started.kind !== 'transitioned' && started.kind !== 'already_applied') return refundResponse('reconciliation_required');
-      attempt = started.attempt;
-    }
-
-    // Razorpay SDK 2.9.8 drops custom headers in payments.refund(). Its installed
-    // Axios adapter preserves auth/base URL and supports per-request headers.
-    const rawApi = razorpay.api as unknown as {
-      rq: { post: (url: string, body: string, options: { headers: Record<string, string> }) => Promise<{ data: ProviderRefund }> };
-    };
-    let response: { data: ProviderRefund };
-    try {
-      response = await rawApi.rq.post(
-        `/v1/payments/${encodeURIComponent(attempt.paymentId)}/refund`,
-        attempt.requestBodyJson,
-        { headers: { 'Content-Type': 'application/json', 'X-Refund-Idempotency': attempt.idempotencyKey } },
-      );
-    } catch {
-      await markRefundReconciliationRequired(orderId, attempt.id, 'refund_submission_unknown');
-      return refundResponse('submission_unknown');
-    }
-    const evidence = providerEvidence(response.data);
-    if (!evidence || evidence.paymentId !== attempt.paymentId || evidence.amount !== attempt.amount ||
-        evidence.currency !== attempt.currency) {
-      await markRefundReconciliationRequired(orderId, attempt.id, 'refund_provider_data_invalid');
-      return refundResponse('reconciliation_required');
-    }
-    const state = evidence.status === 'pending' ? 'provider_identified' : evidence.status === 'processed' ? 'succeeded' : 'failed';
-    const applied = await transitionRefundAttempt(orderId, attempt.id, state, evidence);
-    return refundResponse(applied.kind === 'transitioned' || applied.kind === 'already_applied'
-      ? applied.attempt.state
-      : 'reconciliation_required');
+    await markRefundReconciliationRequired(orderId, attempt.id, 'refund_balance_uncertain');
+    return refundResponse('reconciliation_required');
   } catch {
     return NextResponse.json({ error: 'Refund reconciliation could not be completed. Contact support.' }, { status: 503 });
   }

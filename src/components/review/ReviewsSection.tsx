@@ -59,7 +59,7 @@ export function ReviewsSection({ productId, initialRating = 0, initialCount = 0 
             Customer Impressions
           </p>
           <h2 className="font-serif text-2xl sm:text-3xl font-bold text-zinc-950 mt-1">
-            Verified Owner Reviews
+            Customer Reviews
           </h2>
         </div>
 

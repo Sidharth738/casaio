@@ -106,7 +106,7 @@ export default function OrderDetailPage() {
     if (!order || !canCancel) return;
     const confirmed = window.confirm(
       order.payment.method === 'razorpay'
-        ? 'Cancel this order? A refund will be sent to your original payment method.'
+        ? 'Submit a cancellation request for manual review? No refund will be submitted automatically, and the order will not be cancelled until the request is reviewed.'
         : 'Cancel this order?'
     );
     if (!confirmed) return;
@@ -212,7 +212,7 @@ export default function OrderDetailPage() {
         </div>
       )}
       {cancellationMessage && (
-        <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           {cancellationMessage}
         </div>
       )}
@@ -220,6 +220,8 @@ export default function OrderDetailPage() {
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           {order.payment.reconciliationRequired
             ? 'Cancellation and refund status require review. Do not request another payment or refund.'
+            : order.payment.status === 'captured'
+              ? 'Your cancellation request is under manual review. No refund has been submitted and the order is not yet cancelled. Casaio will update you after review.'
             : order.payment.status === 'refund_pending'
               ? 'Refund is processing. Your bank or payment method controls when it appears.'
               : 'Cancellation is being processed. Refund status will update after it is verified.'}
