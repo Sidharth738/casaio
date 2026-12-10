@@ -8,11 +8,9 @@ import Script from 'next/script';
 import {
   ShieldCheck,
   Truck,
-  RotateCcw,
   CreditCard,
   Plus,
   ArrowRight,
-  CheckCircle2,
   Tag,
   AlertCircle,
   ShoppingBag,
@@ -904,7 +902,7 @@ export default function CheckoutPage() {
       <div className="py-10 bg-[#FAFAF8] min-h-screen">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           {/* Checkout Header */}
-          <div className="mb-8 border-b border-zinc-200/80 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="mb-6 border-b border-zinc-200/80 pb-4">
             <div>
               <h1 className="font-serif text-2xl sm:text-3xl font-bold text-zinc-950">
                 Secure Checkout
@@ -912,10 +910,6 @@ export default function CheckoutPage() {
               <p className="text-xs text-zinc-500 mt-1">
                 Secure checkout for delivery within India. Review your shipping charge and total in INR before payment.
               </p>
-            </div>
-            <div className="flex items-center gap-2 text-xs text-zinc-600 bg-white px-3.5 py-1.5 rounded-full border border-zinc-200/80 shadow-2xs self-start sm:self-auto">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              <span>Pay online with Razorpay</span>
             </div>
           </div>
 
@@ -941,12 +935,12 @@ export default function CheckoutPage() {
           )}
 
           {/* Checkout Layout: 2 Columns */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-7 items-start">
             {/* Left Steps Column (7 cols) */}
-            <div className="lg:col-span-7 space-y-6">
+            <div className="lg:col-span-7 space-y-4">
               {/* Step 1: Delivery Address */}
-              <div className="bg-white rounded-2xl border border-zinc-200/80 shadow-xs p-6">
-                <div className="flex items-center justify-between pb-4 mb-4 border-b border-zinc-100">
+              <div className="bg-white rounded-xl border border-zinc-200/80 p-4 sm:p-5">
+                <div className="flex items-center justify-between pb-3 mb-3 border-b border-zinc-100">
                   <div className="flex items-center gap-3">
                     <span className="w-7 h-7 rounded-full bg-zinc-950 text-white text-xs font-bold flex items-center justify-center">
                       1
@@ -1049,92 +1043,81 @@ export default function CheckoutPage() {
                     Some saved addresses are not available for new orders because checkout currently accepts valid Indian addresses only. They remain saved in your account and order history.
                   </p>
                 )}
+                <div data-testid="checkout-delivery-estimate" aria-live="polite" className="mt-4 flex flex-col gap-3 rounded-lg bg-zinc-50 px-3.5 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <Truck className="mt-0.5 h-4 w-4 shrink-0 text-zinc-600" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-zinc-900">Delivery estimate</p>
+                      <p className="mt-0.5 text-xs leading-5 text-zinc-600">
+                        {shippingQuoteLoading
+                          ? 'Checking shipping availability for this address...'
+                          : currentShippingQuote
+                            ? shippingQuoteNeedsReview
+                              ? 'Updated estimate ready. Review the shipping charge in the order summary and confirm below.'
+                              : 'Estimate ready. The shipping charge is shown in the order summary.'
+                            : hasValidSelectedAddress
+                              ? 'Estimate unavailable. Refresh to try again; payment stays blocked until a valid estimate is ready.'
+                              : 'Add a valid Indian delivery address to check shipping availability.'}
+                      </p>
+                    </div>
+                  </div>
+                  {!activePaymentAttempt && hasValidSelectedAddress && (
+                    <button
+                      type="button"
+                      onClick={() => void refreshShippingQuote()}
+                      className="shrink-0 self-start text-xs font-semibold text-zinc-900 underline underline-offset-2 disabled:cursor-not-allowed disabled:text-zinc-400 sm:self-center"
+                      disabled={shippingQuoteLoading || paymentNeedsReview}
+                    >
+                      {shippingQuoteLoading ? 'Checking...' : 'Refresh estimate'}
+                    </button>
+                  )}
+                  {shippingQuoteNeedsReview && shippingQuote && (
+                    <label className="flex items-start gap-2 text-xs leading-5 text-zinc-700 sm:basis-full sm:pl-7">
+                      <input type="checkbox" checked={shippingQuoteReviewed} onChange={(event) => {
+                        if (!event.target.checked || !shippingQuote) {
+                          setShippingQuoteReviewed(false);
+                          return;
+                        }
+                        void fetch('/api/shipping/quote/acknowledge', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ quoteId: shippingQuote.quoteId }),
+                        }).then(async (response) => {
+                          const result = await response.json().catch(() => ({}));
+                          if (!response.ok || result?.acknowledged !== true) throw new Error(result?.error || 'Could not confirm the updated shipping estimate.');
+                          setShippingQuoteReviewed(true);
+                          setCheckoutError(null);
+                        }).catch((error: unknown) => {
+                          setShippingQuoteReviewed(false);
+                          setCheckoutError(error instanceof Error ? error.message : 'Could not confirm the updated shipping estimate. Please retry.');
+                        });
+                      }} className="mt-1" />
+                      <span>Review and confirm the updated shipping charge in the order summary.</span>
+                    </label>
+                  )}
+                </div>
               </div>
 
-              {/* Step 2: Shipping information */}
-              <div className="bg-white rounded-2xl border border-zinc-200/80 shadow-xs p-6">
-                <div className="flex items-center gap-3 pb-4 mb-4 border-b border-zinc-100">
+              {/* Step 2: Payment */}
+              <div className="bg-white rounded-xl border border-zinc-200/80 p-4 sm:p-5">
+                <div className="flex items-center gap-3 pb-3 mb-3 border-b border-zinc-100">
                   <span className="w-7 h-7 rounded-full bg-zinc-950 text-white text-xs font-bold flex items-center justify-center">
                     2
                   </span>
-                  <h2 className="font-serif font-bold text-lg text-zinc-950">
-                    Shipping Method
-                  </h2>
+                  <h2 className="font-serif font-bold text-lg text-zinc-950">Payment</h2>
                 </div>
 
-                <div className="p-4 rounded-xl border border-zinc-200 bg-zinc-50 flex items-start gap-4">
-                  <div className="w-9 h-9 rounded-full bg-white flex items-center justify-center text-zinc-700 shrink-0">
-                    <Truck className="w-4 h-4" />
-                  </div>
-                  <div className="flex-1">
-                    <div className="flex items-start justify-between gap-3">
-                      <h4 className="font-medium text-xs text-zinc-900">Estimated shipping charge</h4>
-                      <span className="text-xs font-bold text-zinc-900">
-                        {shippingQuoteLoading ? 'Calculating…' : currentShippingQuote ? formatPrice(currentShippingQuote.shippingAmount) : 'Unavailable'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-600 mt-1 leading-relaxed">
-                      {shippingQuoteLoading
-                        ? 'Checking available prepaid courier rates for your address.'
-                        : currentShippingQuote
-                          ? `Estimate for ${currentShippingQuote.parcelCount} separately rated parcel${currentShippingQuote.parcelCount === 1 ? '' : 's'}. Delivery timing depends on the shipping service.`
-                          : 'A shipping estimate is required before you can place this order.'}
-                    </p>
-                    {currentShippingQuote && <p className="mt-1 text-[11px] text-zinc-500">Estimate expires {new Date(currentShippingQuote.expiresAt).toLocaleTimeString()}.</p>}
-                    {!activePaymentAttempt && !shippingQuoteLoading && hasValidSelectedAddress && (
-                      <button type="button" onClick={() => void refreshShippingQuote()} className="mt-2 text-xs font-semibold underline underline-offset-2" disabled={shippingQuoteLoading}>
-                        Refresh shipping estimate
-                      </button>
-                    )}
-                    {shippingQuoteNeedsReview && shippingQuote && (
-                      <label className="mt-3 flex items-start gap-2 text-xs leading-5 text-zinc-700">
-                        <input type="checkbox" checked={shippingQuoteReviewed} onChange={(event) => {
-                          if (!event.target.checked || !shippingQuote) {
-                            setShippingQuoteReviewed(false);
-                            return;
-                          }
-                          void fetch('/api/shipping/quote/acknowledge', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ quoteId: shippingQuote.quoteId }),
-                          }).then(async (response) => {
-                            const result = await response.json().catch(() => ({}));
-                            if (!response.ok || result?.acknowledged !== true) throw new Error(result?.error || 'Could not confirm the updated shipping estimate.');
-                            setShippingQuoteReviewed(true);
-                            setCheckoutError(null);
-                          }).catch((error: unknown) => {
-                            setShippingQuoteReviewed(false);
-                            setCheckoutError(error instanceof Error ? error.message : 'Could not confirm the updated shipping estimate. Please retry.');
-                          });
-                        }} className="mt-1" />
-                        <span>I have reviewed the updated shipping charge and order total.</span>
-                      </label>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Step 3: Payment Method */}
-              <div className="bg-white rounded-2xl border border-zinc-200/80 shadow-xs p-6">
-                <div className="flex items-center gap-3 pb-4 mb-4 border-b border-zinc-100">
-                  <span className="w-7 h-7 rounded-full bg-zinc-950 text-white text-xs font-bold flex items-center justify-center">
-                    3
-                  </span>
-                  <h2 className="font-serif font-bold text-lg text-zinc-950">
-                    Payment Method
-                  </h2>
-                </div>
-
-                <div className="space-y-3">
+                <div>
                   {/* Razorpay Option */}
                   <label
-                    className={`block p-4 rounded-xl border cursor-pointer transition-all ${
+                    data-testid="checkout-payment-option"
+                    className={`block rounded-lg border px-3.5 py-3 transition-colors ${
                       paymentMethod === 'razorpay'
-                        ? 'border-zinc-950 bg-zinc-50/60 shadow-xs ring-2 ring-zinc-950/5'
-                        : 'border-zinc-200 hover:border-zinc-300 bg-white'
+                        ? 'border-zinc-200 bg-zinc-50'
+                        : 'border-zinc-200 bg-white'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3">
                         <div
                           className={`w-4 h-4 rounded-full border flex items-center justify-center ${
@@ -1149,16 +1132,13 @@ export default function CheckoutPage() {
                         </div>
                         <CreditCard className="w-4 h-4 text-zinc-700" />
                         <div>
-                          <p className="font-serif font-bold text-sm text-zinc-950">
-                            Online Payment (Razorpay)
-                          </p>
-                          <p className="text-xs text-zinc-500">
-                            UPI, cards, net banking, and other methods enabled for this Razorpay account
-                          </p>
+                          <p className="text-sm font-semibold text-zinc-950">Online payment</p>
+                          <p className="text-xs text-zinc-500">Razorpay</p>
                         </div>
                       </div>
-                      <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                        Secure online payment
+                      <span className="flex shrink-0 items-center gap-1.5 text-[11px] font-medium text-zinc-600">
+                        <ShieldCheck className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                        Secure payment
                       </span>
                     </div>
                   </label>
@@ -1168,9 +1148,9 @@ export default function CheckoutPage() {
             </div>
 
             {/* Right Summary Column (5 cols) */}
-            <div className="lg:col-span-5 space-y-6 lg:sticky lg:top-24">
-              <div className="bg-white rounded-2xl border border-zinc-200/80 shadow-xs p-6 space-y-6">
-                <h3 className="font-serif font-bold text-lg text-zinc-950 pb-4 border-b border-zinc-100">
+            <div className="lg:col-span-5 lg:sticky lg:top-24">
+              <div className="bg-white rounded-xl border border-zinc-200/80 p-4 sm:p-5 space-y-4">
+                <h3 className="font-serif font-bold text-lg text-zinc-950 pb-3 border-b border-zinc-100">
                   Order Summary ({itemCount} {itemCount === 1 ? 'item' : 'items'})
                 </h3>
 
@@ -1247,7 +1227,7 @@ export default function CheckoutPage() {
                 </div>
 
                 {/* Pricing Line Items */}
-                <div className="pt-4 border-t border-zinc-100 space-y-2.5 text-xs">
+                <div className="pt-3 border-t border-zinc-100 space-y-2 text-xs">
                   <div className="flex justify-between text-zinc-600">
                     <span>{taxPresentation.itemsSubtotalLabel}</span>
                     <span className="font-mono font-medium text-zinc-900">
@@ -1265,7 +1245,7 @@ export default function CheckoutPage() {
                   <div className="flex justify-between text-zinc-600">
                     <span>Shipping charge</span>
                     <span className="font-mono font-medium text-zinc-900">
-                      {shippingQuoteLoading ? 'Calculating…' : currentShippingQuote ? formatPrice(currentShippingQuote.shippingAmount) : 'Estimate unavailable'}
+                      {shippingQuoteLoading ? 'Calculating...' : currentShippingQuote ? formatPrice(currentShippingQuote.shippingAmount) : 'Estimate unavailable'}
                     </span>
                   </div>
 
@@ -1281,7 +1261,7 @@ export default function CheckoutPage() {
                       Grand Total
                     </span>
                     <span className="font-serif font-bold text-xl text-zinc-950">
-                      {formatPrice(grandTotal)}
+                      {currentShippingQuote ? formatPrice(grandTotal) : 'Unavailable'}
                     </span>
                   </div>
                 </div>
@@ -1306,7 +1286,7 @@ export default function CheckoutPage() {
                 <Button
                   variant="primary"
                   size="lg"
-                  className="w-full text-sm font-semibold tracking-wide py-3.5"
+                  className="w-full text-sm font-semibold tracking-wide py-3"
                   onClick={handlePlaceOrder}
                   disabled={isPrimaryCheckoutActionDisabled(
                     isProcessing,
@@ -1322,24 +1302,11 @@ export default function CheckoutPage() {
                       ? 'Payment Status Needs Review'
                       : activePaymentAttempt?.retryAvailable
                         ? 'Resume Existing Payment'
-                        : `Pay ${formatPrice(grandTotal)} Securely`}
+                        : currentShippingQuote
+                          ? `Pay ${formatPrice(grandTotal)} Securely`
+                          : 'Waiting for shipping estimate'}
                 </Button>
 
-                {/* Security and policy information */}
-                <div className="pt-4 border-t border-zinc-100 space-y-2.5 text-[11px] text-zinc-500">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
-                    <span>Razorpay bank-grade 256-bit encryption</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <RotateCcw className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
-                    <span>Return requests are due within 7 days of carrier-confirmed delivery and are reviewed for eligibility. See <Link className="underline" href="/returns-refunds">Returns &amp; Refunds</Link>.</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-zinc-700 shrink-0" />
-                    <span>Order status updates are available in your account. Shipment tracking availability depends on the shipping service.</span>
-                  </div>
-                </div>
               </div>
             </div>
           </div>
