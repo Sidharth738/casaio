@@ -22,6 +22,7 @@ Module._resolveFilename = originalResolveFilename;
 
 let user;
 let records;
+let transactionError;
 
 function ref(path) { return { path, id: path.split('/').at(-1) }; }
 function collection(path) {
@@ -44,6 +45,7 @@ function request(payload, session = 'session') {
 beforeEach(() => {
   mock.restoreAll();
   user = { uid: 'admin-1', role: 'admin', status: 'active' };
+  transactionError = null;
   records = new Map([['orders/order-1', {
     orderStatus: 'confirmed',
     cancellationStatus: 'none',
@@ -61,6 +63,7 @@ beforeEach(() => {
       }) }) }
     : collection(path));
   mock.method(adminDb, 'runTransaction', async (callback) => {
+    if (transactionError) throw transactionError;
     const writes = [];
     const tx = {
       get: async (documentRef) => {
@@ -106,4 +109,27 @@ test('generic admin status route allows safe nonterminal correction and validate
   const invalidShipmentState = await PATCH(request({ orderStatus: 'shipped' }), { params: Promise.resolve({ id: 'order-1' }) });
   assert.equal(invalidShipmentState.status, 409);
   assert.equal(records.get('orders/order-1').orderStatus, 'processing');
+});
+
+test('generic admin status route hides unexpected server error details from the browser', async () => {
+  transactionError = Object.assign(
+    new Error('database connection failed; private-key=do-not-return'),
+    { code: 'unavailable' },
+  );
+  const serverLogs = [];
+  mock.method(console, 'error', (...args) => serverLogs.push(args));
+
+  const response = await PATCH(
+    request({ orderStatus: 'processing' }),
+    { params: Promise.resolve({ id: 'order-1' }) },
+  );
+  const body = await response.json();
+
+  assert.equal(response.status, 500);
+  assert.deepEqual(body, { error: 'Unable to update order status. Please try again.' });
+  assert.doesNotMatch(JSON.stringify(body), /database connection|private-key|do-not-return/);
+  assert.equal(serverLogs.length, 1);
+  assert.equal(serverLogs[0][0], 'Admin order status update failed');
+  assert.deepEqual(serverLogs[0][1], { errorType: 'unexpected_server_error', errorCode: 'unavailable' });
+  assert.doesNotMatch(JSON.stringify(serverLogs), /database connection|private-key|do-not-return/);
 });

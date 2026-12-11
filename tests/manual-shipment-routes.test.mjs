@@ -1,12 +1,20 @@
 import test, { afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import Module from 'node:module';
+import { resolve } from 'node:path';
 import { currentPolicyAcceptanceCollection } from '../src/lib/firebase/policy-acceptance-test-fixture.mjs';
 
 Object.assign(process.env, { NODE_ENV: 'test', FIREBASE_PROJECT_ID: 'demo-casaio-rules', NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'demo-casaio-rules' });
+const originalResolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...args) {
+  if (request === 'server-only') return resolve(process.cwd(), 'node_modules/next/dist/compiled/server-only/empty.js');
+  return originalResolveFilename.call(this, request, ...args);
+};
 const { adminAuth, adminDb } = await import('@/lib/firebase/admin');
 const { POST: createManualShipment } = await import('@/app/api/admin/shipments/manual/route');
 const { PATCH: updateManualShipment } = await import('@/app/api/admin/shipments/[id]/manual/route');
 const { GET: getCustomerShipments } = await import('@/app/api/orders/[orderId]/shipments/route');
+Module._resolveFilename = originalResolveFilename;
 
 const sessions = new Map([
   ['admin-session', { uid: 'admin-1' }],

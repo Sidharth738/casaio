@@ -11,7 +11,7 @@ import { createPackagingProfileSnapshot, isPackagingProfileId, parsePackagingPro
 import { calculateShippingParcels, groupShippingParcelsBySupplier } from '@/lib/shipping/parcel-calculation';
 import { createShippingAddressFingerprint, createShippingCartFingerprint, createShippingQuoteContextId } from '@/lib/shipping/quote-integrity';
 import { getShippingQuoteTtlSeconds, MAX_PARCELS_PER_SHIPPING_QUOTE, SHIPPING_RATE_LOOKUP_CONCURRENCY, SHIPPING_QUOTE_DEADLINE_MS, SHIPPING_QUOTE_LEASE_SECONDS } from '@/lib/shipping/quote-config';
-import { acquireProductionConcurrencyLease, releaseProductionConcurrencyLease } from '@/lib/security/rate-limit';
+import { acquireProductionConcurrencyLease, releaseProductionConcurrencyLease, type DistributedFailureDiagnostic } from '@/lib/security/rate-limit';
 import { consumeShippingQuoteRequestLimit, ShippingQuoteLimitError } from '@/lib/shipping/quote-request-control';
 import { assertShippingQuoteDeadline, awaitShippingQuoteOperation, ShippingQuoteDeadlineError } from '@/lib/shipping/deadline';
 import { selectCheapestPrepaidCourier } from '@/lib/shipping/rate-selection';
@@ -43,14 +43,97 @@ async function mapConcurrent<T, R>(values: T[], concurrency: number, mapper: (va
   return results;
 }
 
+type ShippingQuoteDiagnosticStage =
+  | 'auth_session'
+  | 'per_user_rate_limit'
+  | 'cart_lookup'
+  | 'address_lookup'
+  | 'product_lookup'
+  | 'packaging_profile_lookup'
+  | 'supplier_lookup'
+  | 'per_user_concurrency_lease'
+  | 'global_provider_rate_limit'
+  | 'shiprocket_serviceability'
+  | 'quote_persistence';
+
+function safeDiagnosticCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string' && /^[A-Za-z0-9_/-]{1,40}$/.test(code)) return code;
+  if (error instanceof Error && /^[A-Za-z0-9_]{1,40}$/.test(error.name)) return error.name;
+  return null;
+}
+
+function logShippingQuote503(input: {
+  requestId: string;
+  stage: ShippingQuoteDiagnosticStage;
+  errorCategory: string;
+  providerHttpStatus?: number | null;
+  errorCode?: string | null;
+  reachedShiprocketServiceability: boolean;
+  shiprocketHttpCallAttempted: boolean;
+  diagnostic?: DistributedFailureDiagnostic;
+  parcelCount?: number | null;
+}) {
+  console.error(JSON.stringify({
+    event: 'shipping_quote_503',
+    requestId: input.requestId,
+    stage: input.stage,
+    httpResponseStatus: 503,
+    errorCategory: input.diagnostic?.errorCategory ?? input.errorCategory,
+    providerHttpStatus: input.diagnostic?.httpStatus ?? input.providerHttpStatus ?? null,
+    errorCode: input.diagnostic?.errorCode ?? input.errorCode ?? null,
+    reachedShiprocketServiceability: input.reachedShiprocketServiceability,
+    shiprocketHttpCallAttempted: input.shiprocketHttpCallAttempted,
+    ...(input.diagnostic ? {
+      hasUpstashUrl: input.diagnostic.hasUrl,
+      hasUpstashToken: input.diagnostic.hasToken,
+      requireDistributed: input.diagnostic.requireDistributed,
+    } : {}),
+    ...(input.parcelCount !== undefined ? { parcelCount: input.parcelCount } : {}),
+  }));
+}
+
+function deadline503Response(
+  requestId: string,
+  stage: ShippingQuoteDiagnosticStage,
+  error?: unknown,
+  parcelCount?: number | null,
+) {
+  logShippingQuote503({
+    requestId,
+    stage,
+    errorCategory: error instanceof ShippingQuoteDeadlineError || error === undefined
+      ? 'request_deadline_exceeded'
+      : 'unexpected_error',
+    errorCode: error ? safeDiagnosticCode(error) : 'ShippingQuoteDeadlineError',
+    reachedShiprocketServiceability: false,
+    shiprocketHttpCallAttempted: false,
+    ...(parcelCount !== undefined ? { parcelCount } : {}),
+  });
+  return NextResponse.json(
+    { error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' },
+    { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } },
+  );
+}
+
 export async function POST(request: NextRequest) {
+  const requestId = randomUUID().slice(0, 8);
   const requestDeadlineAt = Date.now() + SHIPPING_QUOTE_DEADLINE_MS;
   const deadlineSignal = AbortSignal.timeout(SHIPPING_QUOTE_DEADLINE_MS);
   const deadlineExceeded = () => deadlineSignal.aborted || Date.now() >= requestDeadlineAt;
   let user;
   try {
     user = await awaitShippingQuoteOperation(() => requireServerUser(request), requestDeadlineAt);
-  } catch {
+  } catch (error) {
+    logShippingQuote503({
+      requestId,
+      stage: 'auth_session',
+      errorCategory: error instanceof ShippingQuoteDeadlineError ? 'request_deadline_exceeded' : 'unexpected_error',
+      errorCode: safeDiagnosticCode(error),
+      reachedShiprocketServiceability: false,
+      shiprocketHttpCallAttempted: false,
+    });
     return NextResponse.json({ error: 'Shipping estimate request timed out. Please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
   }
   if (!user) return NextResponse.json({ error: 'Please sign in to calculate shipping.' }, { status: 401 });
@@ -63,17 +146,38 @@ export async function POST(request: NextRequest) {
   try {
     await awaitShippingQuoteOperation(() => consumeShippingQuoteRequestLimit(user.uid), requestDeadlineAt);
   } catch (error) {
-    if (error instanceof ShippingQuoteLimitError) return NextResponse.json({ error: error.message }, { status: error.status, headers: { 'Retry-After': String(error.retryAfterSeconds), 'Cache-Control': 'no-store' } });
+    if (error instanceof ShippingQuoteLimitError) {
+      if (error.status === 503) {
+        logShippingQuote503({
+          requestId,
+          stage: 'per_user_rate_limit',
+          errorCategory: 'unexpected_error',
+          errorCode: safeDiagnosticCode(error),
+          reachedShiprocketServiceability: false,
+          shiprocketHttpCallAttempted: false,
+          diagnostic: error.diagnostic,
+        });
+      }
+      return NextResponse.json({ error: error.message }, { status: error.status, headers: { 'Retry-After': String(error.retryAfterSeconds), 'Cache-Control': 'no-store' } });
+    }
+    logShippingQuote503({
+      requestId,
+      stage: 'per_user_rate_limit',
+      errorCategory: error instanceof ShippingQuoteDeadlineError ? 'request_deadline_exceeded' : 'unexpected_error',
+      errorCode: safeDiagnosticCode(error),
+      reachedShiprocketServiceability: false,
+      shiprocketHttpCallAttempted: false,
+    });
     return NextResponse.json({ error: 'Shipping estimates are temporarily unavailable. Please retry later.' }, { status: 503 });
   }
 
   let cartSnap;
   try {
     cartSnap = await awaitShippingQuoteOperation(() => adminDb.collection('carts').doc(user.uid).get(), requestDeadlineAt);
-  } catch {
-    return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    return deadline503Response(requestId, 'cart_lookup', error);
   }
-  if (deadlineExceeded()) return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+  if (deadlineExceeded()) return deadline503Response(requestId, 'cart_lookup');
   const rawLines = cartSnap.data()?.items;
   if (!Array.isArray(rawLines) || rawLines.length === 0) {
     return NextResponse.json({ error: 'Your saved cart is empty or still syncing. Refresh checkout and try again.' }, { status: 409 });
@@ -92,10 +196,10 @@ export async function POST(request: NextRequest) {
   let addressSnap;
   try {
     addressSnap = await awaitShippingQuoteOperation(() => adminDb.collection('addresses').doc(addressId).get(), requestDeadlineAt);
-  } catch {
-    return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+  } catch (error) {
+    return deadline503Response(requestId, 'address_lookup', error);
   }
-  if (deadlineExceeded()) return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+  if (deadlineExceeded()) return deadline503Response(requestId, 'address_lookup');
   if (!addressSnap.exists || addressSnap.data()?.userId !== user.uid) {
     return NextResponse.json({ error: 'The selected delivery address is unavailable. Choose a saved address again.' }, { status: 400 });
   }
@@ -116,11 +220,11 @@ export async function POST(request: NextRequest) {
         adminDb.collection('products').doc(line.productId).get(),
         adminDb.collection('productPrivate').doc(line.productId).get(),
       ]), requestDeadlineAt);
-    } catch {
-      return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+    } catch (error) {
+      return deadline503Response(requestId, 'product_lookup', error);
     }
     const product = productSnap.data();
-    if (deadlineExceeded()) return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+    if (deadlineExceeded()) return deadline503Response(requestId, 'product_lookup');
     const privateProduct = privateSnap.data();
     const profileId = privateProduct?.packagingProfileId;
     if (!isPackagingProfileId(profileId)) {
@@ -129,8 +233,8 @@ export async function POST(request: NextRequest) {
     let profileSnap;
     try {
       profileSnap = await awaitShippingQuoteOperation(() => adminDb.collection('packagingProfiles').doc(profileId).get(), requestDeadlineAt);
-    } catch {
-      return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+    } catch (error) {
+      return deadline503Response(requestId, 'packaging_profile_lookup', error);
     }
     const profile = profileSnap.exists ? parsePackagingProfile(profileId, profileSnap.data()) : null;
     if (!profile?.isActive) {
@@ -168,11 +272,11 @@ export async function POST(request: NextRequest) {
         adminDb.collection('sellers').doc(sellerId).get(),
         adminDb.collection('users').doc(sellerId).get(),
       ]), requestDeadlineAt);
-    } catch {
-      return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+    } catch (error) {
+      return deadline503Response(requestId, 'supplier_lookup', error);
     }
     const mapping = mappingSnap.exists ? { id: mappingSnap.id, ...mappingSnap.data() } as SupplierPickupMapping : null;
-    if (deadlineExceeded()) return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+    if (deadlineExceeded()) return deadline503Response(requestId, 'supplier_lookup');
     if (!sellerSnap.exists || sellerSnap.data()?.status !== 'approved' ||
         !userSnap.exists || userSnap.data()?.status !== 'active' || userSnap.data()?.role !== 'seller' || !mapping) {
       return NextResponse.json({ error: 'Shipping cannot be estimated for a supplier that is not active and approved.' }, { status: 422 });
@@ -181,23 +285,58 @@ export async function POST(request: NextRequest) {
   }
   const grouped = groupShippingParcelsBySupplier(parcelResult.parcels, mappings, address.postalCode);
   if (!grouped.ok) return NextResponse.json({ error: grouped.error }, { status: 422 });
-  if (deadlineExceeded()) return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+  if (deadlineExceeded()) return deadline503Response(requestId, 'supplier_lookup', undefined, parcelResult.parcels.length);
 
   const leaseKey = `shiprocket-quote-user:${createHash('sha256').update(user.uid).digest('hex')}`;
   const leaseToken = randomUUID();
   let lease;
+  let leaseDiagnostic: DistributedFailureDiagnostic | undefined;
   try {
-    lease = await awaitShippingQuoteOperation(() => acquireProductionConcurrencyLease(leaseKey, leaseToken, SHIPPING_QUOTE_LEASE_SECONDS), requestDeadlineAt);
-  } catch {
+    lease = await awaitShippingQuoteOperation(
+      () => acquireProductionConcurrencyLease(
+        leaseKey,
+        leaseToken,
+        SHIPPING_QUOTE_LEASE_SECONDS,
+        process.env,
+        fetch,
+        { onFailure: (diagnostic) => { leaseDiagnostic = diagnostic; } },
+      ),
+      requestDeadlineAt,
+    );
+  } catch (error) {
+    logShippingQuote503({
+      requestId,
+      stage: 'per_user_concurrency_lease',
+      errorCategory: error instanceof ShippingQuoteDeadlineError ? 'request_deadline_exceeded' : 'unexpected_error',
+      errorCode: safeDiagnosticCode(error),
+      reachedShiprocketServiceability: false,
+      shiprocketHttpCallAttempted: false,
+      parcelCount: parcelResult.parcels.length,
+    });
     return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
   }
-  if (!lease.available) return NextResponse.json({ error: 'Shipping estimates are temporarily unavailable. Please retry later.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+  if (!lease.available) {
+    logShippingQuote503({
+      requestId,
+      stage: 'per_user_concurrency_lease',
+      errorCategory: 'unexpected_error',
+      reachedShiprocketServiceability: false,
+      shiprocketHttpCallAttempted: false,
+      diagnostic: leaseDiagnostic,
+      parcelCount: parcelResult.parcels.length,
+    });
+    return NextResponse.json({ error: 'Shipping estimates are temporarily unavailable. Please retry later.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+  }
   if (!lease.acquired) return NextResponse.json({ error: 'A shipping estimate is already being calculated. Wait for it to finish before retrying.' }, { status: 429, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
 
+  let currentStage: 'shiprocket_serviceability' | 'quote_persistence' = 'shiprocket_serviceability';
+  let reachedShiprocketServiceability = false;
+  let shiprocketHttpCallAttempted = false;
   try {
     const jobs = grouped.groups.flatMap((group) => group.parcels.map((parcel) => ({ group, parcel })));
     const quotedParcels = await mapConcurrent(jobs, SHIPPING_RATE_LOOKUP_CONCURRENCY, async ({ group, parcel }) => {
       assertShippingQuoteDeadline(requestDeadlineAt);
+      reachedShiprocketServiceability = true;
       const response = await shiprocketClient.getCourierServiceability({
         pickup_postcode: group.pickupPin,
         delivery_postcode: group.deliveryPin,
@@ -209,6 +348,7 @@ export async function POST(request: NextRequest) {
       }, {
         signal: deadlineSignal,
         deadlineAt: requestDeadlineAt,
+        onProviderHttpRequest: () => { shiprocketHttpCallAttempted = true; },
       });
       const selected = selectCheapestPrepaidCourier(response);
       if (!selected.ok) throw new Error(selected.reason);
@@ -219,6 +359,7 @@ export async function POST(request: NextRequest) {
         quotedAmountINR: selected.courier.amountINR,
       };
     });
+    currentStage = 'quote_persistence';
     const quotedGroups = grouped.groups.map((group) => ({
       ...group,
       parcels: quotedParcels.filter((parcel) => parcel.supplierId === group.supplierId),
@@ -292,14 +433,59 @@ export async function POST(request: NextRequest) {
       requiresAcknowledgement: quote.requiresAcknowledgement,
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
-    if (error instanceof ShippingQuoteLimitError) return NextResponse.json({ error: error.message }, { status: error.status, headers: { 'Retry-After': String(error.retryAfterSeconds), 'Cache-Control': 'no-store' } });
-    if (deadlineExceeded() || error instanceof ShippingQuoteDeadlineError) return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+    if (error instanceof ShippingQuoteLimitError) {
+      if (error.status === 503) {
+        logShippingQuote503({
+          requestId,
+          stage: 'global_provider_rate_limit',
+          errorCategory: 'unexpected_error',
+          errorCode: safeDiagnosticCode(error),
+          reachedShiprocketServiceability,
+          shiprocketHttpCallAttempted,
+          diagnostic: error.diagnostic,
+          parcelCount: parcelResult.parcels.length,
+        });
+      }
+      return NextResponse.json({ error: error.message }, { status: error.status, headers: { 'Retry-After': String(error.retryAfterSeconds), 'Cache-Control': 'no-store' } });
+    }
+    if (deadlineExceeded() || error instanceof ShippingQuoteDeadlineError) {
+      logShippingQuote503({
+        requestId,
+        stage: currentStage,
+        errorCategory: 'request_deadline_exceeded',
+        errorCode: safeDiagnosticCode(error),
+        reachedShiprocketServiceability,
+        shiprocketHttpCallAttempted,
+        parcelCount: parcelResult.parcels.length,
+      });
+      return NextResponse.json({ error: 'Shipping rates took too long to confirm. No shipping amount was applied; please retry.' }, { status: 503, headers: { 'Retry-After': '5', 'Cache-Control': 'no-store' } });
+    }
     if (error instanceof ShiprocketError && error.code === 'rate_lookup_disabled') {
+      logShippingQuote503({
+        requestId,
+        stage: 'shiprocket_serviceability',
+        errorCategory: 'rate_lookup_disabled',
+        providerHttpStatus: error.status ?? null,
+        errorCode: error.code,
+        reachedShiprocketServiceability,
+        shiprocketHttpCallAttempted,
+        parcelCount: parcelResult.parcels.length,
+      });
       return NextResponse.json({ error: 'Shipping estimates are not available yet. Please try again later.' }, { status: 503 });
     }
     if (error instanceof Error && error.message === 'no_serviceable_courier') {
       return NextResponse.json({ error: 'A prepaid courier is not available for one or more parcels at this address.' }, { status: 422 });
     }
+    logShippingQuote503({
+      requestId,
+      stage: currentStage,
+      errorCategory: error instanceof ShiprocketError ? error.code : 'unexpected_error',
+      providerHttpStatus: error instanceof ShiprocketError ? (error.status ?? null) : null,
+      errorCode: error instanceof ShiprocketError ? error.code : safeDiagnosticCode(error),
+      reachedShiprocketServiceability,
+      shiprocketHttpCallAttempted,
+      parcelCount: parcelResult.parcels.length,
+    });
     return NextResponse.json({ error: 'Shipping rates could not be confirmed. Please try again later.' }, { status: 503 });
   } finally {
     await releaseProductionConcurrencyLease(leaseKey, leaseToken);

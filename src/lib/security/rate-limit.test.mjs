@@ -104,8 +104,105 @@ test('distributed concurrency lease acquires atomically and releases only for it
 
 test('distributed concurrency lease fails closed when Upstash is unavailable in production', async () => {
   const env = { NODE_ENV: 'production' };
-  const acquired = await acquireProductionConcurrencyLease('user-key', 'token-a', 125, env, async () => { throw new Error('offline'); });
+  let leaseDiagnostic;
+  const acquired = await acquireProductionConcurrencyLease(
+    'user-key',
+    'token-a',
+    125,
+    env,
+    async () => { throw new Error('offline'); },
+    { onFailure: (diag) => { leaseDiagnostic = diag; } },
+  );
   const released = await releaseProductionConcurrencyLease('user-key', 'token-a', env, async () => { throw new Error('offline'); });
   assert.deepEqual(acquired, { acquired: false, available: false });
   assert.equal(released, false);
+  assert.deepEqual(leaseDiagnostic, {
+    operation: 'concurrency_lease_acquire',
+    errorCategory: 'missing_configuration',
+    httpStatus: null,
+    errorCode: 'MISSING_URL_AND_TOKEN',
+    requireDistributed: true,
+    hasUrl: false,
+    hasToken: false,
+  });
+});
+
+test('production rate limiter and lease emit sanitized diagnostics on HTTP, payload, and timeout failures', async () => {
+  const previous = { node: process.env.NODE_ENV, url: process.env.UPSTASH_REDIS_REST_URL, token: process.env.UPSTASH_REDIS_REST_TOKEN };
+  process.env.NODE_ENV = 'production';
+  process.env.UPSTASH_REDIS_REST_URL = 'https://secret-redis.example.test';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'super-secret-upstash-token';
+  const originalFetch = globalThis.fetch;
+  const diagnostics = [];
+
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'ERR syntax error near secret-redis.example.test' }), { status: 400 });
+    await consumeProductionRateLimit('diag-key', 2, 60, { onFailure: (diag) => diagnostics.push(diag) });
+
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
+    await consumeProductionRateLimit('diag-key', 2, 60, { onFailure: (diag) => diagnostics.push(diag) });
+
+    globalThis.fetch = async () => { throw new DOMException('timed out', 'TimeoutError'); };
+    await consumeProductionRateLimit('diag-key', 2, 60, { onFailure: (diag) => diagnostics.push(diag) });
+
+    const leaseDiagnostics = [];
+    await acquireProductionConcurrencyLease(
+      'diag-lease',
+      'token-1',
+      125,
+      process.env,
+      async () => new Response(JSON.stringify({ error: 'ERR max daily request limit exceeded' }), { status: 429 }),
+      { onFailure: (diag) => leaseDiagnostics.push(diag) },
+    );
+
+    assert.deepEqual(diagnostics, [
+      {
+        operation: 'rate_limit',
+        errorCategory: 'http_error',
+        httpStatus: 400,
+        errorCode: 'REDIS_ERR_SYNTAX',
+        requireDistributed: true,
+        hasUrl: true,
+        hasToken: true,
+      },
+      {
+        operation: 'rate_limit',
+        errorCategory: 'http_error',
+        httpStatus: 401,
+        errorCode: 'UPSTASH_UNAUTHORIZED',
+        requireDistributed: true,
+        hasUrl: true,
+        hasToken: true,
+      },
+      {
+        operation: 'rate_limit',
+        errorCategory: 'timeout',
+        httpStatus: null,
+        errorCode: 'TimeoutError',
+        requireDistributed: true,
+        hasUrl: true,
+        hasToken: true,
+      },
+    ]);
+    assert.deepEqual(leaseDiagnostics, [
+      {
+        operation: 'concurrency_lease_acquire',
+        errorCategory: 'http_error',
+        httpStatus: 429,
+        errorCode: 'UPSTASH_QUOTA_EXCEEDED',
+        requireDistributed: true,
+        hasUrl: true,
+        hasToken: true,
+      },
+    ]);
+
+    const serialized = JSON.stringify({ diagnostics, leaseDiagnostics });
+    assert.equal(serialized.includes('secret-redis.example.test'), false);
+    assert.equal(serialized.includes('super-secret-upstash-token'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previous.node === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = previous.node;
+    if (previous.url === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = previous.url;
+    if (previous.token === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = previous.token;
+  }
 });

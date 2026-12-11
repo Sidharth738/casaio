@@ -68,8 +68,25 @@ export async function PATCH(
       message: result.kind === 'unchanged' ? 'Order status is unchanged.' : `Order status corrected to "${orderStatus}"`,
     });
   } catch (error: unknown) {
-    console.error('Admin order status update error:', error);
-    const msg = error instanceof Error ? error.message : 'Failed to update order status';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    const errorCode = error && typeof error === 'object' && 'code' in error
+      ? (error as { code?: unknown }).code
+      : undefined;
+    const safeDiagnosticCodes = new Set([
+      'aborted', 'already-exists', 'cancelled', 'data-loss', 'deadline-exceeded',
+      'failed-precondition', 'internal', 'invalid-argument', 'not-found',
+      'out-of-range', 'permission-denied', 'resource-exhausted', 'unauthenticated',
+      'unavailable', 'unimplemented', 'unknown',
+    ]);
+    const safeCode = typeof errorCode === 'string' && safeDiagnosticCodes.has(errorCode)
+      ? errorCode
+      : undefined;
+    console.error('Admin order status update failed', {
+      errorType: 'unexpected_server_error',
+      ...(safeCode ? { errorCode: safeCode } : {}),
+    });
+    return NextResponse.json(
+      { error: 'Unable to update order status. Please try again.' },
+      { status: 500 },
+    );
   }
 }

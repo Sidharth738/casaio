@@ -1,6 +1,8 @@
 import test, { mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import Module from 'node:module';
+import { resolve } from 'node:path';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
 import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
@@ -8,7 +10,14 @@ import { validatePurchasableProduct, validateShippingAddress } from './checkout-
 import { createPackagingProfileSnapshot } from '../products/packaging-profiles.js';
 import { createShippingAddressFingerprint, createShippingCartFingerprint, createShippingQuoteContextId } from '../shipping/quote-integrity.js';
 import { createPickupMappingRateSnapshot } from '../shipments/pickup-mapping.js';
-import { POST } from '@/app/api/orders/create/route';
+
+const originalResolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...args) {
+  if (request === 'server-only') return resolve(process.cwd(), 'node_modules/next/dist/compiled/server-only/empty.js');
+  return originalResolveFilename.call(this, request, ...args);
+};
+const { POST } = await import('@/app/api/orders/create/route');
+Module._resolveFilename = originalResolveFilename;
 
 beforeEach(() => {
   mock.restoreAll();

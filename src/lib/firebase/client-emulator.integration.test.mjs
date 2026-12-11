@@ -14,21 +14,32 @@ const requiredEnvironment = {
   FIRESTORE_EMULATOR_HOST: '127.0.0.1:18080',
 };
 
-for (const [name, expected] of Object.entries(requiredEnvironment)) {
-  if (process.env[name] !== expected) {
-    throw new Error(`Firebase Web Firestore emulator test requires ${name}=${expected}.`);
+const hasCompleteEmulatorEnv = Object.entries(requiredEnvironment).every(
+  ([name, expected]) => process.env[name] === expected,
+);
+const optedIn = process.env.CASAIO_RUN_FIRESTORE_EMULATOR_TESTS === 'true' || hasCompleteEmulatorEnv;
+
+if (optedIn) {
+  for (const [name, expected] of Object.entries(requiredEnvironment)) {
+    if (process.env[name] !== expected) {
+      throw new Error(`Firebase Web Firestore emulator test requires ${name}=${expected}.`);
+    }
   }
 }
 
-const [{ db, default: firebaseApp }, { adminApp, adminDb }] = await Promise.all([
-  import('@/lib/firebase/client'),
-  import('@/lib/firebase/admin'),
-]);
+const [{ db, default: firebaseApp }, { adminApp, adminDb }] = optedIn
+  ? await Promise.all([
+      import('@/lib/firebase/client'),
+      import('@/lib/firebase/admin'),
+    ])
+  : [{ db: null, default: null }, { adminApp: null, adminDb: null }];
 const require = createRequire(import.meta.url);
-const { doc, getDoc, terminate } = require('firebase/firestore');
+const { doc, getDoc, terminate } = optedIn ? require('firebase/firestore') : {};
 
 after(async () => {
-  await terminate(db);
+  if (optedIn && db) {
+    await terminate(db);
+  }
 });
 
 function assertLoopbackEmulatorAvailable() {
@@ -47,7 +58,7 @@ function assertLoopbackEmulatorAvailable() {
   });
 }
 
-test('the initialized server Web Firestore instance is pinned to the loopback Emulator', () => {
+test('the initialized server Web Firestore instance is pinned to the loopback Emulator', { skip: !optedIn }, () => {
   // Firebase's Node Web SDK exposes this internal settings accessor; use it
   // here to verify the concrete instance created by client.ts without making
   // any Firestore request.
@@ -58,7 +69,7 @@ test('the initialized server Web Firestore instance is pinned to the loopback Em
   assert.equal(adminApp.options.projectId, 'demo-casaio-rules');
 });
 
-test('a server Web SDK read reaches only a synthetic document on the local Emulator', async () => {
+test('a server Web SDK read reaches only a synthetic document on the local Emulator', { skip: !optedIn }, async () => {
   await assertLoopbackEmulatorAvailable();
   const fixtureId = `web-firestore-emulator-${randomUUID()}`;
   const fixtureRef = adminDb.collection('categories').doc(fixtureId);

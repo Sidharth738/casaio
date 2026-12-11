@@ -1,7 +1,16 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
+import Module from 'node:module';
+import { resolve } from 'node:path';
 import { adminDb } from '@/lib/firebase/admin';
-import { POST } from '@/app/api/delivery/tracking-webhook/route';
+
+const originalResolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...args) {
+  if (request === 'server-only') return resolve(process.cwd(), 'node_modules/next/dist/compiled/server-only/empty.js');
+  return originalResolveFilename.call(this, request, ...args);
+};
+const { POST } = await import('@/app/api/delivery/tracking-webhook/route');
+Module._resolveFilename = originalResolveFilename;
 
 const payload = {
   awb: 'MASTER12345', courier_name: 'Carrier', current_status: 'Delivered', current_status_id: 7,

@@ -13,6 +13,7 @@ import { useAuth } from '@/hooks/useAuth';
 import type { Order, OrderStatus } from '@/types';
 import { Badge } from '@/components/ui/Badge';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { getAdminStatusOverrideErrorMessage } from '@/lib/orders/admin-status-override-error';
 
 export default function AdminOrdersPage() {
   const { user } = useAuth();
@@ -70,7 +71,8 @@ export default function AdminOrdersPage() {
           prev.map((o) => (o.id === orderId ? { ...o, orderStatus: newStatus } : o))
         );
       } else {
-        alert('Failed to override order status.');
+        const data = await res.json().catch(() => ({})) as { error?: string };
+        alert(getAdminStatusOverrideErrorMessage(res.status, data.error));
       }
     } catch {
       alert('Error updating order status.');

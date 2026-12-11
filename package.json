@@ -12,6 +12,7 @@
     "seed": "tsx src/scripts/seed.ts",
     "test": "tsx --test \"src/**/*.test.*\"",
     "test:security-routes": "tsx --test tests/api-security-routes.test.mjs",
+    "test:client-firestore-emulator": "node scripts/test-client-firestore-emulator.mjs",
     "test:e2e:refunds": "playwright test --config=playwright.refunds.config.mjs",
     "test:rules": "firebase emulators:exec --project demo-casaio-rules --only firestore \"tsx --test tests/firestore.rules.test.mjs\"",
     "test:storage-rules": "firebase emulators:exec --project demo-casaio-rules --only auth,firestore,storage \"tsx --test tests/storage.rules.test.mjs\"",

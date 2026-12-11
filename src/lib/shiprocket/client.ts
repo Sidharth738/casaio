@@ -118,6 +118,8 @@ export type ShiprocketRequestControl = {
   deadlineAt?: number;
   /** Called once immediately before each serviceability HTTP request, including a safe 401 retry. */
   beforeRequest?: () => Promise<void>;
+  /** Diagnostic hook fired immediately before an outbound provider HTTP call is attempted. */
+  onProviderHttpRequest?: () => void;
 };
 export type ShiprocketTimerApi = {
   setTimeout: typeof setTimeout;
@@ -186,6 +188,7 @@ export class ShiprocketClient {
       control.signal?.addEventListener('abort', onAbort, { once: true });
       const timeout = this.timers.setTimeout(() => controller.abort(), Math.max(1, Math.min(positiveTimeout(this.config.timeoutMs), remaining)));
       try {
+        control.onProviderHttpRequest?.();
         const response = await this.fetchImpl(`${BASE_URL}${path}`, {
           method,
           headers: {
