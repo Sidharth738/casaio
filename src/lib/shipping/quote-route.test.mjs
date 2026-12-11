@@ -13,8 +13,10 @@ const savedEnv = {
   SHIPROCKET_RATE_LOOKUPS_ENABLED: process.env.SHIPROCKET_RATE_LOOKUPS_ENABLED,
 };
 
-const originalFetch = globalThis.fetch;
-let activeFetch = originalFetch;
+const networkBlockedFetch = async () => {
+  throw new Error('External network access is disabled in shipping quote route tests.');
+};
+let activeFetch = networkBlockedFetch;
 globalThis.fetch = (...args) => activeFetch(...args);
 
 process.env.SHIPROCKET_EMAIL = 'shiprocket@secret.test';
@@ -32,7 +34,7 @@ Module._resolveFilename = originalResolveFilename;
 
 afterEach(() => {
   mock.restoreAll();
-  activeFetch = originalFetch;
+  activeFetch = networkBlockedFetch;
   for (const [key, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -181,7 +183,7 @@ test('logs sanitized per_user_concurrency_lease diagnostic when rate limit passe
   mock.method(console, 'error', (...args) => logs.push(args.map(String).join(' ')));
   let upstashCalls = 0;
   activeFetch = async (url) => {
-    assert.match(String(url), /secret-upstash-host\.upstash\.io\/eval$/);
+    assert.equal(String(url), 'https://secret-upstash-host.upstash.io');
     upstashCalls += 1;
     if (upstashCalls === 1) return new Response(JSON.stringify({ result: [1, 300] }), { status: 200 });
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
@@ -215,7 +217,7 @@ test('logs sanitized global_provider_rate_limit diagnostic when Shiprocket servi
     if (target.endsWith('/auth/login')) {
       return new Response(JSON.stringify({ token: 'eyJhbGciOiJub25lIn0.eyJleHAiOjk5OTk5OTk5OTl9.' }), { status: 200 });
     }
-    if (target.includes('upstash.io/eval')) {
+    if (target === 'https://secret-upstash-host.upstash.io') {
       upstashCalls += 1;
       if (upstashCalls === 1) return new Response(JSON.stringify({ result: [1, 300] }), { status: 200 });
       if (upstashCalls === 2) return new Response(JSON.stringify({ result: 'OK' }), { status: 200 });

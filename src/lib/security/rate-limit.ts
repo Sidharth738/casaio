@@ -128,13 +128,16 @@ function missingConfigCode(hasUrl: boolean, hasToken: boolean): string {
 async function postUpstashEval(
   url: string,
   token: string,
-  body: unknown,
+  script: string,
+  keys: string[],
+  args: string[],
   fetchImpl: typeof fetch,
 ): Promise<{ httpStatus: number; payload: { result?: unknown; error?: unknown } }> {
-  const response = await fetchImpl(`${url}/eval`, {
+  const command = ['EVAL', script, keys.length, ...keys, ...args];
+  const response = await fetchImpl(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(command),
     signal: AbortSignal.timeout(1500),
   });
   if (!response.ok) {
@@ -202,7 +205,9 @@ export async function consumeProductionRateLimit(
     const { httpStatus, payload } = await postUpstashEval(
       url,
       token,
-      [script, [`casaio:ratelimit:${key}`], [String(windowSeconds)]],
+      script,
+      [`casaio:ratelimit:${key}`],
+      [String(windowSeconds)],
       fetch,
     );
     if (!Array.isArray(payload.result) || payload.result.length !== 2) {
@@ -268,7 +273,9 @@ export async function acquireProductionConcurrencyLease(
     const { httpStatus, payload } = await postUpstashEval(
       url,
       token,
-      [script, [`casaio:lease:${key}`], [leaseToken, String(ttlSeconds)]],
+      script,
+      [`casaio:lease:${key}`],
+      [leaseToken, String(ttlSeconds)],
       fetchImpl,
     );
     if (payload.result !== 'OK' && payload.result !== null) {
@@ -302,15 +309,15 @@ export async function releaseProductionConcurrencyLease(
   }
   try {
     const script = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) else return 0 end";
-    const response = await fetchImpl(`${url}/eval`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify([script, [`casaio:lease:${key}`], [leaseToken]]),
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!response.ok) return false;
-    const payload = await response.json() as { result?: unknown; error?: unknown };
-    return !payload.error && Number(payload.result) === 1;
+    const { payload } = await postUpstashEval(
+      url,
+      token,
+      script,
+      [`casaio:lease:${key}`],
+      [leaseToken],
+      fetchImpl,
+    );
+    return Number(payload.result) === 1;
   } catch {
     return false;
   }
