@@ -243,7 +243,9 @@ export function validatePurchasableProduct(
   if (profileSnapshot !== undefined && !isValidPackagingProfileSnapshot(profileSnapshot)) {
     return { isValid: false, error: 'Product packaging profile snapshot is invalid.' };
   }
-  const profileDimensions = isValidPackagingProfileSnapshot(profileSnapshot)
+  const profileDimensions = ProductPackageDimensionsSchema.safeParse(productData.packageDimensions).success
+    ? productData.packageDimensions
+    : isValidPackagingProfileSnapshot(profileSnapshot)
     ? {
         weightKg: profileSnapshot.estimatedGrossWeightKg,
         lengthCm: profileSnapshot.lengthCm,
@@ -383,6 +385,7 @@ export function validatePurchasableProduct(
     quantity,
     totalPrice: authoritativePrice * quantity,
     ...(packageDimensions?.success ? { packageDimensions: { ...packageDimensions.data } } : {}),
+    ...(typeof productData.packageDetailsUpdatedAt === 'string' ? { packageDetailsUpdatedAt: productData.packageDetailsUpdatedAt } : {}),
     ...(isValidPackagingProfileSnapshot(profileSnapshot) ? { packagingProfileSnapshot: { ...profileSnapshot } } : {}),
     sellerId,
     sellerStoreName,

@@ -10,7 +10,8 @@ test('product package dimensions accept positive kg/cm values', () => {
 
 test('product package dimensions reject zero, negative, non-finite and unknown-unit fields', () => {
   for (const patch of [
-    { weightKg: 0 }, { lengthCm: -1 }, { widthCm: 0 }, { heightCm: Number.POSITIVE_INFINITY }, { weight: 0.4 },
+    { weightKg: 0 }, { weightKg: 100.1 }, { lengthCm: -1 }, { lengthCm: 300.1 },
+    { widthCm: 0 }, { heightCm: Number.POSITIVE_INFINITY }, { weight: 0.4 },
   ]) assert.equal(ProductPackageDimensionsSchema.safeParse({ ...valid, ...patch }).success, false);
 });
 

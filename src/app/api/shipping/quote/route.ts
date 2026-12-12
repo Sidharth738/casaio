@@ -7,7 +7,8 @@ import { adminDb } from '@/lib/firebase/admin';
 import { requireServerUser } from '@/lib/firebase/server-auth';
 import { validatePurchasableProduct, validateShippingAddress } from '@/lib/orders/checkout-validation';
 import { rupeesToPaise, paiseToRupees } from '@/lib/orders/money';
-import { createPackagingProfileSnapshot, isPackagingProfileId, parsePackagingProfile } from '@/lib/products/packaging-profiles';
+import { parseProductPackageDimensions } from '@/lib/products/package-dimensions';
+import { getSupplierShippingEligibilityIssues } from '@/lib/shipping/product-readiness';
 import { calculateShippingParcels, groupShippingParcelsBySupplier } from '@/lib/shipping/parcel-calculation';
 import { createShippingAddressFingerprint, createShippingCartFingerprint, createShippingQuoteContextId } from '@/lib/shipping/quote-integrity';
 import { getShippingQuoteTtlSeconds, MAX_PARCELS_PER_SHIPPING_QUOTE, SHIPPING_RATE_LOOKUP_CONCURRENCY, SHIPPING_QUOTE_DEADLINE_MS, SHIPPING_QUOTE_LEASE_SECONDS } from '@/lib/shipping/quote-config';
@@ -226,25 +227,20 @@ export async function POST(request: NextRequest) {
     const product = productSnap.data();
     if (deadlineExceeded()) return deadline503Response(requestId, 'product_lookup');
     const privateProduct = privateSnap.data();
-    const profileId = privateProduct?.packagingProfileId;
-    if (!isPackagingProfileId(profileId)) {
-      return NextResponse.json({ error: 'Shipping cannot be estimated because a product has no configured packaging profile.' }, { status: 422 });
+    const packageDimensions = parseProductPackageDimensions(privateProduct?.packageDimensions);
+    const packageDetailsUpdatedAt = typeof privateProduct?.packageDetailsUpdatedAt === 'string'
+      ? privateProduct.packageDetailsUpdatedAt
+      : null;
+    if (!packageDimensions || !packageDetailsUpdatedAt || !Number.isFinite(Date.parse(packageDetailsUpdatedAt))) {
+      return NextResponse.json({ error: 'Shipping cannot be estimated because this product is missing valid package details. Please contact the seller.' }, { status: 422 });
     }
-    let profileSnap;
-    try {
-      profileSnap = await awaitShippingQuoteOperation(() => adminDb.collection('packagingProfiles').doc(profileId).get(), requestDeadlineAt);
-    } catch (error) {
-      return deadline503Response(requestId, 'packaging_profile_lookup', error);
-    }
-    const profile = profileSnap.exists ? parsePackagingProfile(profileId, profileSnap.data()) : null;
-    if (!profile?.isActive) {
-      return NextResponse.json({ error: 'Shipping cannot be estimated because a product packaging profile is inactive or unconfigured.' }, { status: 422 });
-    }
-    const snapshot = createPackagingProfileSnapshot(profile, privateProduct?.productWeightKg, new Date().toISOString());
-    if (!snapshot) return NextResponse.json({ error: 'A product weight exceeds its configured packaging profile.' }, { status: 422 });
-    const trustedProduct = product ? { ...product, packagingProfileSnapshot: snapshot } : undefined;
+    const trustedProduct = product ? {
+      ...product,
+      packageDimensions,
+      packageDetailsUpdatedAt,
+    } : undefined;
     const result = validatePurchasableProduct(trustedProduct, line);
-    if (!result.isValid || !result.verifiedItem || !result.verifiedItem.packagingProfileSnapshot) {
+    if (!result.isValid || !result.verifiedItem || !result.verifiedItem.packageDimensions) {
       return NextResponse.json({ error: result.error || 'A product could not be validated for shipping.' }, { status: 422 });
     }
     verifiedItems.push(result.verifiedItem);
@@ -277,9 +273,26 @@ export async function POST(request: NextRequest) {
     }
     const mapping = mappingSnap.exists ? { id: mappingSnap.id, ...mappingSnap.data() } as SupplierPickupMapping : null;
     if (deadlineExceeded()) return deadline503Response(requestId, 'supplier_lookup');
-    if (!sellerSnap.exists || sellerSnap.data()?.status !== 'approved' ||
-        !userSnap.exists || userSnap.data()?.status !== 'active' || userSnap.data()?.role !== 'seller' || !mapping) {
-      return NextResponse.json({ error: 'Shipping cannot be estimated for a supplier that is not active and approved.' }, { status: 422 });
+    const eligibilityIssues = getSupplierShippingEligibilityIssues(
+      sellerId,
+      sellerSnap.exists ? sellerSnap.data() : null,
+      userSnap.exists ? userSnap.data() : null,
+      mappingSnap.exists ? mappingSnap.id : null,
+      mapping,
+    );
+    if (eligibilityIssues.length > 0) {
+      const sellerAccountIssue = eligibilityIssues.some((issue) =>
+        issue === 'seller_record_missing' || issue === 'seller_not_approved' ||
+        issue === 'user_record_missing' || issue === 'user_not_active' || issue === 'user_role_not_seller'
+      );
+      return NextResponse.json({
+        error: sellerAccountIssue
+          ? 'Shipping is temporarily unavailable for this supplier. Please contact Casaio support.'
+          : 'This supplier pickup location is not ready for shipping estimates. Please contact Casaio support.',
+      }, { status: 422 });
+    }
+    if (!mapping) {
+      return NextResponse.json({ error: 'This supplier pickup location is not ready for shipping estimates. Please contact Casaio support.' }, { status: 422 });
     }
     mappings.set(sellerId, mapping);
   }

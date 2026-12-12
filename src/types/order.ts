@@ -80,6 +80,8 @@ export interface OrderItem {
   totalPrice: number;
   /** Immutable per-item package data copied from productPrivate at order creation. */
   packageDimensions?: ProductPackageDimensions;
+  /** Source package details revision timestamp copied at order creation, when available. */
+  packageDetailsUpdatedAt?: string;
   /** Immutable profile and weight snapshot used for package readiness; absent on legacy orders. */
   packagingProfileSnapshot?: PackagingProfileSnapshot;
   sellerId: string;

@@ -6,12 +6,13 @@ import {
   ReconciliationFeedback,
   ShipmentReconciliationWarning,
 } from '@/lib/shipments/reconciliation-ui';
+import type { ShipmentParcelPackageSnapshot } from '@/types/shipment';
 
 type Supplier = { id: string; storeName: string };
 type Mapping = { id: string; supplierId: string; pickupLocationName: string; pickupLocationId: string; status: string };
 type Parcel = {
   id: string; orderItemId: string; unitIndex: number; supplierId: string; legacy?: boolean;
-  status: string; packageSnapshot?: { profileName: string; profileVersion: number; profileDimensionsCm: { length: number; width: number; height: number }; tareWeightKg: number; contentsWeightKg: number; estimatedGrossWeightKg: number } | null;
+  status: string; packageSnapshot?: ShipmentParcelPackageSnapshot | null;
   measuredPackage?: { weightKg: number; lengthCm: number; widthCm: number; heightCm: number; includesPackagingMaterial: true; measuredAt?: string; measuredBy?: string };
 };
 type Shipment = {
@@ -333,7 +334,8 @@ export default function AdminShipmentsPage() {
         {!shipment.manualOperations && shipment.readiness?.issues.map((issue, index) => <p key={`${issue.code}-${issue.itemId || index}`} className="ml-3 text-xs text-zinc-600">• {issue.message}{issue.itemId ? ` (item ${issue.itemId})` : ''}</p>)}
         <div className="mt-3 space-y-3">{shipment.parcels.map((parcel) => <article key={parcel.id} className="rounded border p-3">
           <p className="font-medium">Parcel {parcel.id} · item {parcel.orderItemId}, unit {parcel.unitIndex + 1} · {parcel.status}{parcel.legacy ? ' · legacy read-only' : ''}</p>
-          {parcel.packageSnapshot && <p className="mt-1 text-xs text-zinc-600">Original profile: {parcel.packageSnapshot.profileName} v{parcel.packageSnapshot.profileVersion}; {parcel.packageSnapshot.profileDimensionsCm.length}×{parcel.packageSnapshot.profileDimensionsCm.width}×{parcel.packageSnapshot.profileDimensionsCm.height} cm; contents {parcel.packageSnapshot.contentsWeightKg} kg + tare {parcel.packageSnapshot.tareWeightKg} kg = estimated {parcel.packageSnapshot.estimatedGrossWeightKg} kg.</p>}
+          {parcel.packageSnapshot?.source === 'product_package_details' && <p className="mt-1 text-xs text-zinc-600">Product package: {parcel.packageSnapshot.packageDimensions.lengthCm}×{parcel.packageSnapshot.packageDimensions.widthCm}×{parcel.packageSnapshot.packageDimensions.heightCm} cm; {parcel.packageSnapshot.packageDimensions.weightKg} kg{parcel.packageSnapshot.packageDetailsUpdatedAt ? ` · details saved ${parcel.packageSnapshot.packageDetailsUpdatedAt}` : ''}.</p>}
+          {parcel.packageSnapshot && parcel.packageSnapshot.source !== 'product_package_details' && <p className="mt-1 text-xs text-zinc-600">Original profile: {parcel.packageSnapshot.profileName} v{parcel.packageSnapshot.profileVersion}; {parcel.packageSnapshot.profileDimensionsCm.length}×{parcel.packageSnapshot.profileDimensionsCm.width}×{parcel.packageSnapshot.profileDimensionsCm.height} cm; contents {parcel.packageSnapshot.contentsWeightKg} kg + tare {parcel.packageSnapshot.tareWeightKg} kg = estimated {parcel.packageSnapshot.estimatedGrossWeightKg} kg.</p>}
           {parcel.measuredPackage && <p className="mt-1 text-xs">Measured: {parcel.measuredPackage.lengthCm}×{parcel.measuredPackage.widthCm}×{parcel.measuredPackage.heightCm} cm, {parcel.measuredPackage.weightKg} kg including packaging · {parcel.measuredPackage.measuredAt} by {parcel.measuredPackage.measuredBy}</p>}
           {shipment.status === 'draft' && !parcel.legacy && <ParcelMeasurementForm parcel={parcel} busy={busy} onSave={saveMeasurement} />}
         </article>)}</div>

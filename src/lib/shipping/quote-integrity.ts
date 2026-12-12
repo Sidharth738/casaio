@@ -6,7 +6,7 @@ function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-/** Excludes generated order-item IDs and snapshot timestamps, but binds price, seller, quantity and profile version. */
+/** Excludes generated order-item IDs, but binds price, seller, quantity and packed product data. */
 export function createShippingCartFingerprint(items: OrderItem[]): string {
   const normalized = items.map((item) => ({
     productId: item.productId,
@@ -14,7 +14,15 @@ export function createShippingCartFingerprint(items: OrderItem[]): string {
     quantity: item.quantity,
     unitPrice: item.unitPrice,
     sellerId: item.sellerId,
-    packaging: item.packagingProfileSnapshot ? {
+    packaging: item.packageDimensions ? {
+      source: 'product_package_details',
+      lengthCm: item.packageDimensions.lengthCm,
+      widthCm: item.packageDimensions.widthCm,
+      heightCm: item.packageDimensions.heightCm,
+      weightKg: item.packageDimensions.weightKg,
+      packageDetailsUpdatedAt: item.packageDetailsUpdatedAt || '',
+    } : item.packagingProfileSnapshot ? {
+      source: 'legacy_packaging_profile',
       profileId: item.packagingProfileSnapshot.profileId,
       configurationVersion: item.packagingProfileSnapshot.configurationVersion,
       lengthCm: item.packagingProfileSnapshot.lengthCm,
@@ -73,12 +81,16 @@ export function createShippingQuoteFingerprint(quote: Pick<ShippingQuote,
         productId: parcel.productId,
         variantSku: parcel.variantSku || '',
         unitIndex: parcel.unitIndex,
-        profileId: parcel.profileId,
-        profileVersion: parcel.profileVersion,
+        packageSource: parcel.packageSource,
+        profileId: parcel.profileId || null,
+        profileVersion: parcel.profileVersion ?? null,
+        packageDimensions: parcel.packageDimensions || null,
         lengthCm: parcel.lengthCm,
         widthCm: parcel.widthCm,
         heightCm: parcel.heightCm,
         grossWeightKg: parcel.grossWeightKg,
+        contentsWeightKg: parcel.contentsWeightKg ?? null,
+        tareWeightKg: parcel.tareWeightKg ?? null,
         selectedCourierId: parcel.selectedCourierId,
         quotedAmountINR: parcel.quotedAmountINR,
       })),

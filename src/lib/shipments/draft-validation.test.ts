@@ -19,6 +19,19 @@ test('multiple packed items from one supplier can be grouped in one shipment', (
   if (result.ok) { assert.equal(result.supplierId, 'supplier-a'); assert.equal(result.items.length, 2); }
 });
 
+test('saved product package snapshots qualify for a supplier shipment draft without a profile', () => {
+  const order = baseOrder();
+  order.items = order.items.map((item) => ({
+    ...item,
+    packagingProfileSnapshot: undefined,
+    packageDimensions: { weightKg: 0.65, lengthCm: 18, widthCm: 12, heightCm: 8 },
+    packageDetailsUpdatedAt: '2026-12-10T10:00:00.000Z',
+  }));
+  const result = validateShipmentDraft(order, ['item-1', 'item-2']);
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.items.length, 2);
+});
+
 test('multiple suppliers require separate shipments', () => {
   const order = baseOrder();
   order.items[1].sellerId = 'supplier-b';

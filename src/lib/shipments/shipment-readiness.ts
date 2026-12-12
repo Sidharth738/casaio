@@ -1,5 +1,6 @@
 import type { Order } from '@/types';
 import type { CasaioShipment, ShipmentParcel, ShipmentReadiness, ShipmentReadinessIssue, SupplierPickupMapping } from '@/types/shipment';
+import { ProductPackageDimensionsSchema, type ProductPackageDimensions } from '@/lib/products/package-dimensions';
 import { isIndianPinCode, normalizeIndianMobileNumber } from '@/lib/address/india-validation';
 import { isValidPackagingProfileSnapshot } from '@/lib/products/packaging-profiles';
 import { inspectLegacyShipmentParcel, MAX_PARCELS_PER_SHIPMENT, MAX_SHIPMENT_GROSS_WEIGHT_KG, validateMeasuredParcel } from '@/lib/shipments/parcel-model';
@@ -30,7 +31,10 @@ export function getShipmentReadiness(
   if (snapshots.length !== shipmentItemIds.length || snapshots.length !== rawSnapshots.length || new Set(snapshots.map((entry) => entry.itemId)).size !== snapshots.length) {
     issues.push({ code: 'missing_order_item_information', message: 'Shipment item package snapshots do not match the selected order items.' });
   }
-  const expected = new Map<string, { contentsWeightKg: number; estimatedGrossWeightKg: number; profileId: string; profileName: string; profileVersion: number; lengthCm: number; widthCm: number; heightCm: number; tareWeightKg: number; snapshotAt: string }>();
+  type ExpectedPackage =
+    | { source: 'product_package_details'; packageDimensions: ProductPackageDimensions; packageDetailsUpdatedAt: string }
+    | { source: 'packaging_profile'; contentsWeightKg: number; estimatedGrossWeightKg: number; profileId: string; profileName: string; profileVersion: number; lengthCm: number; widthCm: number; heightCm: number; tareWeightKg: number; snapshotAt: string };
+  const expected = new Map<string, ExpectedPackage>();
   for (const itemId of shipmentItemIds) {
     const snapshot = snapshots.find((entry) => entry.itemId === itemId);
     const orderItem = orderItems.find((item) => item.itemId === itemId);
@@ -39,33 +43,68 @@ export function getShipmentReadiness(
       continue;
     }
     const profile = snapshot.packagingProfileSnapshot;
-    if (!snapshot.packageDimensions) {
-      issues.push({ code: 'missing_package_information', message: 'This order item has no original product package snapshot.', itemId });
-      continue;
+    let expectedPackage: ExpectedPackage | null = null;
+    const orderProfile = orderItem.packagingProfileSnapshot;
+    if (isValidPackagingProfileSnapshot(profile) && isValidPackagingProfileSnapshot(orderProfile) &&
+        orderProfile.profileId === profile.profileId &&
+        orderProfile.configurationVersion === profile.configurationVersion &&
+        orderProfile.snapshotAt === profile.snapshotAt) {
+      const hasProfileDimensionSnapshots = snapshot.packageDimensions !== undefined || orderItem.packageDimensions !== undefined;
+      const orderPackage = hasProfileDimensionSnapshots
+        ? ProductPackageDimensionsSchema.safeParse(orderItem.packageDimensions)
+        : null;
+      const shipmentPackage = hasProfileDimensionSnapshots
+        ? ProductPackageDimensionsSchema.safeParse(snapshot.packageDimensions)
+        : null;
+      const profileDimensionsMatch = !hasProfileDimensionSnapshots || Boolean(
+        orderPackage?.success && shipmentPackage?.success &&
+        orderPackage.data.weightKg === profile.estimatedGrossWeightKg &&
+        orderPackage.data.lengthCm === profile.lengthCm && orderPackage.data.widthCm === profile.widthCm &&
+        orderPackage.data.heightCm === profile.heightCm &&
+        shipmentPackage.data.weightKg === profile.estimatedGrossWeightKg &&
+        shipmentPackage.data.lengthCm === profile.lengthCm && shipmentPackage.data.widthCm === profile.widthCm &&
+        shipmentPackage.data.heightCm === profile.heightCm,
+      );
+      if (profileDimensionsMatch) {
+        expectedPackage = {
+          source: 'packaging_profile',
+          contentsWeightKg: profile.productWeightKg,
+          estimatedGrossWeightKg: profile.estimatedGrossWeightKg,
+          profileId: profile.profileId,
+          profileName: profile.profileName,
+          profileVersion: profile.configurationVersion,
+          lengthCm: profile.lengthCm,
+          widthCm: profile.widthCm,
+          heightCm: profile.heightCm,
+          tareWeightKg: profile.tareWeightKg,
+          snapshotAt: profile.snapshotAt,
+        };
+      }
+    } else if (!profile && !orderProfile && snapshot.packageDimensions && orderItem.packageDimensions &&
+        typeof orderItem.packageDetailsUpdatedAt === 'string' &&
+        Number.isFinite(Date.parse(orderItem.packageDetailsUpdatedAt))) {
+      const orderPackage = ProductPackageDimensionsSchema.safeParse(orderItem.packageDimensions);
+      const shipmentPackage = ProductPackageDimensionsSchema.safeParse(snapshot.packageDimensions);
+      if (orderPackage.success && shipmentPackage.success &&
+          orderPackage.data.weightKg === shipmentPackage.data.weightKg &&
+          orderPackage.data.lengthCm === shipmentPackage.data.lengthCm &&
+          orderPackage.data.widthCm === shipmentPackage.data.widthCm &&
+          orderPackage.data.heightCm === shipmentPackage.data.heightCm &&
+          snapshot.packageDetailsUpdatedAt === orderItem.packageDetailsUpdatedAt) {
+        expectedPackage = {
+          source: 'product_package_details',
+          packageDimensions: { ...orderPackage.data },
+          packageDetailsUpdatedAt: orderItem.packageDetailsUpdatedAt,
+        };
+      }
     }
-    if (!isValidPackagingProfileSnapshot(profile) ||
-        !orderItem.packagingProfileSnapshot || orderItem.packagingProfileSnapshot.profileId !== profile.profileId ||
-        orderItem.packagingProfileSnapshot.configurationVersion !== profile.configurationVersion ||
-        orderItem.packagingProfileSnapshot.snapshotAt !== profile.snapshotAt ||
-        snapshot.packageDimensions.weightKg !== profile.estimatedGrossWeightKg ||
-        snapshot.packageDimensions.lengthCm !== profile.lengthCm || snapshot.packageDimensions.widthCm !== profile.widthCm ||
-        snapshot.packageDimensions.heightCm !== profile.heightCm) {
-      issues.push({ code: 'missing_packaging_profile', message: 'This item is missing a valid immutable package-profile snapshot.', itemId });
+
+    if (!expectedPackage) {
+      issues.push({ code: 'missing_package_information', message: 'This item is missing a valid, unchanged order-time package snapshot.', itemId });
       continue;
     }
     for (let unitIndex = 0; unitIndex < snapshot.quantity; unitIndex += 1) {
-      expected.set(`${itemId}\0${unitIndex}`, {
-        contentsWeightKg: profile.productWeightKg,
-        estimatedGrossWeightKg: profile.estimatedGrossWeightKg,
-        profileId: profile.profileId,
-        profileName: profile.profileName,
-        profileVersion: profile.configurationVersion,
-        lengthCm: profile.lengthCm,
-        widthCm: profile.widthCm,
-        heightCm: profile.heightCm,
-        tareWeightKg: profile.tareWeightKg,
-        snapshotAt: profile.snapshotAt,
-      });
+      expected.set(`${itemId}\0${unitIndex}`, expectedPackage);
     }
   }
 
@@ -86,16 +125,26 @@ export function getShipmentReadiness(
       const parcel = rawParcel;
       const key = `${parcel.orderItemId}\0${parcel.unitIndex}`;
       const source = expected.get(key);
-      if (!source || seen.has(key) || !parcel.id || seenParcelIds.has(parcel.id) ||
+      const packageSnapshot = parcel.packageSnapshot;
+      const packageMatches = source?.source === 'product_package_details'
+        ? packageSnapshot?.source === 'product_package_details' &&
+          packageSnapshot.packageDimensions.weightKg === source.packageDimensions?.weightKg &&
+          packageSnapshot.packageDimensions.lengthCm === source.packageDimensions?.lengthCm &&
+          packageSnapshot.packageDimensions.widthCm === source.packageDimensions?.widthCm &&
+          packageSnapshot.packageDimensions.heightCm === source.packageDimensions?.heightCm &&
+          packageSnapshot.packageDetailsUpdatedAt === source.packageDetailsUpdatedAt
+        : source?.source === 'packaging_profile' && packageSnapshot?.source !== 'product_package_details' &&
+          packageSnapshot?.profileId === source.profileId && packageSnapshot?.profileName === source.profileName &&
+          packageSnapshot?.profileVersion === source.profileVersion &&
+          packageSnapshot?.profileDimensionsCm?.length === source.lengthCm &&
+          packageSnapshot?.profileDimensionsCm?.width === source.widthCm &&
+          packageSnapshot?.profileDimensionsCm?.height === source.heightCm &&
+          packageSnapshot?.tareWeightKg === source.tareWeightKg &&
+          packageSnapshot?.snapshotAt === source.snapshotAt && packageSnapshot?.contentsWeightKg === source.contentsWeightKg &&
+          packageSnapshot?.estimatedGrossWeightKg === source.estimatedGrossWeightKg;
+      if (!source || !packageMatches || seen.has(key) || !parcel.id || seenParcelIds.has(parcel.id) ||
           !Number.isSafeInteger(parcel.unitIndex) || parcel.unitIndex < 0 || parcel.supplierId !== shipment.supplierId ||
-          parcel.packageSnapshot?.profileId !== source.profileId || parcel.packageSnapshot?.profileName !== source.profileName ||
-          parcel.packageSnapshot?.profileVersion !== source.profileVersion ||
-          parcel.packageSnapshot?.profileDimensionsCm?.length !== source.lengthCm ||
-          parcel.packageSnapshot?.profileDimensionsCm?.width !== source.widthCm ||
-          parcel.packageSnapshot?.profileDimensionsCm?.height !== source.heightCm ||
-          parcel.packageSnapshot?.tareWeightKg !== source.tareWeightKg ||
-          parcel.packageSnapshot?.snapshotAt !== source.snapshotAt || parcel.packageSnapshot?.contentsWeightKg !== source.contentsWeightKg ||
-          parcel.packageSnapshot?.estimatedGrossWeightKg !== source.estimatedGrossWeightKg || parcel.status !== (parcel.measuredPackage ? 'measured' : 'awaiting_measurement')) {
+          parcel.status !== (parcel.measuredPackage ? 'measured' : 'awaiting_measurement')) {
         issues.push({ code: 'missing_order_item_information', message: 'A parcel has an invalid or duplicate unit reference or a changed package snapshot.', itemId: parcel.orderItemId });
       }
       seen.add(key);
@@ -104,7 +153,10 @@ export function getShipmentReadiness(
         issues.push({ code: 'missing_parcel_measurement', message: `Parcel ${parcel.id} needs final packed measurements.`, itemId: parcel.orderItemId });
         continue;
       }
-      const measured = validateMeasuredParcel(parcel.measuredPackage, source?.contentsWeightKg ?? Number.NaN);
+      const minimumPackageWeight = source?.source === 'product_package_details'
+        ? source.packageDimensions?.weightKg
+        : source?.contentsWeightKg;
+      const measured = validateMeasuredParcel(parcel.measuredPackage, minimumPackageWeight ?? Number.NaN);
       if (!measured.valid || typeof parcel.measuredPackage.measuredBy !== 'string' || !parcel.measuredPackage.measuredBy ||
           !Number.isFinite(Date.parse(parcel.measuredPackage.measuredAt))) {
         issues.push({ code: 'invalid_parcel_measurement', message: `Parcel ${parcel.id} has invalid measured dimensions, weight, or audit metadata.`, itemId: parcel.orderItemId });

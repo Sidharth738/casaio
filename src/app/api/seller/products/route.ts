@@ -4,6 +4,7 @@ import type { Product } from '@/types';
 import { requireServerRole } from '@/lib/firebase/server-auth';
 import { revalidatePath } from 'next/cache';
 import { validateProductPackagingAssignment } from '@/lib/products/packaging-profiles';
+import { ProductPackageDimensionsSchema } from '@/lib/products/package-dimensions';
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,8 +20,9 @@ export async function POST(req: NextRequest) {
       : '';
     const price = Number(productData.price);
     const stock = Number(productData.stock);
-    if (productData.packageDimensions !== undefined) {
-      return NextResponse.json({ error: 'Use a centrally configured packaging profile; product dimensions cannot be submitted directly.' }, { status: 400 });
+    const packageDetails = ProductPackageDimensionsSchema.safeParse(productData.packageDimensions);
+    if (!packageDetails.success) {
+      return NextResponse.json({ error: 'Valid packed package length, width, height and weight are required.' }, { status: 400 });
     }
     const profileId = productData.packagingProfileId;
     const profileSnap = typeof profileId === 'string'
@@ -71,6 +73,8 @@ export async function POST(req: NextRequest) {
         ? { costPerItem: Number(productData.costPerItem) }
         : {}),
       ...(packageAssignment.assignment || {}),
+      packageDimensions: packageDetails.data,
+      packageDetailsUpdatedAt: now,
       sku: productData.sku || `SKU-${Date.now().toString().slice(-6)}`,
       stock,
       lowStockThreshold: Number(productData.lowStockThreshold) || 3,
@@ -90,12 +94,13 @@ export async function POST(req: NextRequest) {
       updatedAt: now,
     };
 
-    const { costPerItem, packagingProfileId, productWeightKg, ...publicProduct } = newProduct;
+    const { costPerItem, packageDimensions, packageDetailsUpdatedAt, packagingProfileId, productWeightKg, ...publicProduct } = newProduct;
     const productBatch = adminDb.batch();
     productBatch.set(newDocRef, publicProduct);
-    if (costPerItem !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+    if (costPerItem !== undefined || packageDimensions !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
       productBatch.set(adminDb.collection('productPrivate').doc(newDocRef.id), {
         ...(costPerItem !== undefined ? { costPerItem } : {}),
+        ...(packageDimensions !== undefined ? { packageDimensions, packageDetailsUpdatedAt } : {}),
         ...(packagingProfileId ? { packagingProfileId } : {}),
         ...(productWeightKg !== undefined ? { productWeightKg } : {}),
       });

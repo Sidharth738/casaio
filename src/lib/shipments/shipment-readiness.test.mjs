@@ -47,7 +47,38 @@ test('historical package dimensions without a profile remain readable but block 
   const legacyShipment = shipment({ itemPackageSnapshots: [{ itemId: 'item-1', quantity: 1, packageDimensions: { weightKg: 0.4, lengthCm: 10, widthCm: 8, heightCm: 4 } }] });
   const result = getShipmentReadiness(historicalOrder, legacyShipment, mapping);
   assert.equal(result.physicalRequirementsReady, false);
-  assert.ok(result.issues.some((issue) => issue.code === 'missing_packaging_profile'));
+  assert.ok(result.issues.some((issue) => issue.code === 'missing_package_information'));
+});
+
+test('dated product package details create shipment snapshots and measured parcels without a profile', () => {
+  const packageDimensions = { weightKg: 0.7, lengthCm: 14, widthCm: 9, heightCm: 5 };
+  const packageDetailsUpdatedAt = '2026-12-10T10:00:00.000Z';
+  const itemWithProductPackage = {
+    ...order.items[0],
+    packageDimensions,
+    packageDetailsUpdatedAt,
+    packagingProfileSnapshot: undefined,
+  };
+  const productPackageOrder = { ...order, items: [itemWithProductPackage] };
+  const built = buildShipmentParcels([itemWithProductPackage], 'supplier-1', 'now', () => 'direct-parcel');
+  assert.ok(built);
+  const measuredParcel = {
+    ...built.parcels[0],
+    status: 'measured',
+    measuredPackage: {
+      weightKg: 0.9, lengthCm: 16, widthCm: 11, heightCm: 7,
+      includesPackagingMaterial: true, measuredAt: '2026-12-10T11:00:00.000Z', measuredBy: 'admin-1',
+    },
+  };
+  const productShipment = shipment({
+    itemPackageSnapshots: [{ itemId: 'item-1', quantity: 1, packageDimensions, packageDetailsUpdatedAt }],
+    parcels: [measuredParcel],
+    parcelPackage: undefined,
+  });
+  const result = getShipmentReadiness(productPackageOrder, productShipment, mapping);
+  assert.equal(result.physicalRequirementsReady, true);
+  assert.ok(result.issues.some((issue) => issue.code === 'commercial_values_unconfirmed'));
+  assert.equal(result.issues.some((issue) => issue.code === 'missing_package_information'), false);
 });
 
 test('missing pickup mapping, invalid address, and undersized parcel are separately reported', () => {

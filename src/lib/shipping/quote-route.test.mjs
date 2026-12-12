@@ -48,7 +48,10 @@ function createQuoteRequest() {
   };
 }
 
-function setupQuoteFirestore() {
+function setupQuoteFirestore({
+  packageDimensions = { weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 4 },
+  packageDetailsUpdatedAt = '2026-12-10T10:00:00.000Z',
+} = {}) {
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: 'customer-secret-uid', email: 'customer@secret.test' }));
   const documents = new Map([
     ['users/customer-secret-uid', { role: 'customer', status: 'active' }],
@@ -73,7 +76,9 @@ function setupQuoteFirestore() {
       sellerStoreName: 'Seller One',
       images: [],
     }],
-    ['productPrivate/prod-1', { packagingProfileId: 'small', productWeightKg: 0.5 }],
+    ['productPrivate/prod-1', {
+      ...(packageDimensions ? { packageDimensions, packageDetailsUpdatedAt } : {}),
+    }],
     ['packagingProfiles/small', {
       profileId: 'small',
       displayName: 'Small',
@@ -121,6 +126,40 @@ function setupQuoteFirestore() {
         }
   ));
 }
+
+test('quote rejects missing product package details before reaching Shiprocket', async () => {
+  setupQuoteFirestore({ packageDimensions: null });
+  configureProdEnv();
+  let fetchCalls = 0;
+  activeFetch = async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify({ result: [1, 300] }), { status: 200 });
+  };
+
+  const response = await POST(createQuoteRequest());
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.equal(body.error, 'Shipping cannot be estimated because this product is missing valid package details. Please contact the seller.');
+  assert.equal(fetchCalls, 1, 'only the per-user limiter should run; no provider request is permitted');
+});
+
+test('quote does not treat undated legacy dimensions as saved product package details', async () => {
+  setupQuoteFirestore({ packageDetailsUpdatedAt: null });
+  configureProdEnv();
+  let fetchCalls = 0;
+  activeFetch = async () => {
+    fetchCalls += 1;
+    return new Response(JSON.stringify({ result: [1, 300] }), { status: 200 });
+  };
+
+  const response = await POST(createQuoteRequest());
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /missing valid package details/i);
+  assert.equal(fetchCalls, 1, 'the Shiprocket serviceability endpoint must not be reached');
+});
 
 function configureProdEnv() {
   process.env.NODE_ENV = 'production';

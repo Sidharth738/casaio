@@ -24,7 +24,10 @@ test('multiple units of one item create independent stable parcels with the same
     ['parcel-1', 'line-1', 0], ['parcel-2', 'line-1', 1], ['parcel-3', 'line-1', 2],
   ]);
   assert.ok(Math.abs(result.totalEstimatedWeightKg - 2.1) < 0.000001);
-  assert.equal(result.parcels[0].packageSnapshot.profileVersion, 4);
+  assert.notEqual(result.parcels[0].packageSnapshot.source, 'product_package_details');
+  if (result.parcels[0].packageSnapshot.source !== 'product_package_details') {
+    assert.equal(result.parcels[0].packageSnapshot.profileVersion, 4);
+  }
 });
 
 test('different order items from one supplier share a shipment but retain one parcel per unit', () => {

@@ -33,6 +33,8 @@ export interface Product {
   costPerItem?: number; // Dropshipping wholesale cost (seller-only private view)
   /** Seller-provided per-unit packed product information; stored in productPrivate. */
   packageDimensions?: ProductPackageDimensions;
+  /** Timestamp for the latest seller/admin correction of productPrivate.packageDimensions. */
+  packageDetailsUpdatedAt?: string;
   /** Private assignment to a centrally configured package profile. */
   packagingProfileId?: PackagingProfileId | null;
   /** Product contents weight before adding the selected profile's packaging tare. */

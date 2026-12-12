@@ -78,6 +78,7 @@ export async function POST(request: NextRequest) {
           itemId: item!.itemId!,
           quantity: item!.quantity,
           ...(item!.packageDimensions ? { packageDimensions: { ...item!.packageDimensions } } : {}),
+          ...(item!.packageDetailsUpdatedAt ? { packageDetailsUpdatedAt: item!.packageDetailsUpdatedAt } : {}),
           ...(item!.packagingProfileSnapshot ? { packagingProfileSnapshot: { ...item!.packagingProfileSnapshot } } : {}),
         })),
         status: 'draft' as const,

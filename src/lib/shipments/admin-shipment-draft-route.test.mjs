@@ -22,7 +22,7 @@ test('serialized transaction test double rejects a later draft for an already cl
     ['orders/order-1', {
       orderNumber: 'CS-1', orderStatus: 'confirmed', payment: { method: 'razorpay', status: 'captured' },
       shippingAddress: { fullName: 'Buyer', phoneNumber: '9876543210', addressLine1: '1 Road', city: 'Delhi', state: 'Delhi', country: 'India', postalCode: '110001' }, customerDetails: { name: 'Buyer', email: 'buyer@example.test', phone: '9876543210' },
-      items: [{ itemId: 'item-1', sellerId: 'supplier-1', quantity: 2, fulfillmentStatus: 'packed', packageDimensions: { weightKg: 0.4, lengthCm: 10, widthCm: 8, heightCm: 4 }, packagingProfileSnapshot: { profileId: 'small', profileName: 'Small', configurationVersion: 1, lengthCm: 10, widthCm: 8, heightCm: 4, tareWeightKg: 0.1, maxSupportedGrossWeightKg: 2, productWeightKg: 0.3, estimatedGrossWeightKg: 0.4, snapshotAt: '2026-12-05T00:00:00.000Z' } }],
+      items: [{ itemId: 'item-1', sellerId: 'supplier-1', quantity: 2, fulfillmentStatus: 'packed', packageDimensions: { weightKg: 0.4, lengthCm: 10, widthCm: 8, heightCm: 4 }, packageDetailsUpdatedAt: '2026-12-10T10:00:00.000Z' }],
     }],
   ]);
   let generatedId = 0;
@@ -61,6 +61,9 @@ test('serialized transaction test double rejects a later draft for an already cl
     const shipment = [...docs.entries()].find(([path]) => path.startsWith('shipments/') && path.split('/').length === 2)?.[1];
     assert.equal(shipment.parcels.length, 2);
     assert.deepEqual(shipment.parcels.map((parcel) => parcel.unitIndex), [0, 1]);
+    assert.equal(shipment.parcels[0].packageSnapshot.source, 'product_package_details');
+    assert.equal(shipment.parcels[0].packageSnapshot.packageDimensions.weightKg, 0.4);
+    assert.equal(shipment.itemPackageSnapshots[0].packageDetailsUpdatedAt, '2026-12-10T10:00:00.000Z');
     assert.equal([...docs.keys()].filter((path) => path.startsWith('shipments/') && path.split('/').length === 2).length, 1);
     assert.equal(shipment.pickupMappingVersion, 1);
     assert.equal(shipment.pickupAddressSnapshot.postalCode, '110001');

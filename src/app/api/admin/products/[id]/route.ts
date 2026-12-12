@@ -59,16 +59,17 @@ export async function PUT(req: NextRequest, { params }: RouteContext) {
       updates.categorySlug = categorySnap.data()?.slug || updates.categorySlug;
     }
 
-    const { costPerItem, packagingProfileId, productWeightKg, ...publicUpdates } = updates;
+    const { costPerItem, packageDimensions, packagingProfileId, productWeightKg, ...publicUpdates } = updates;
     const productBatch = adminDb.batch();
     productBatch.update(productRef, {
       ...publicUpdates,
       ...(costPerItem !== undefined ? { costPerItem: FieldValue.delete() } : {}),
       updatedAt: new Date().toISOString(),
     });
-    if (costPerItem !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+    if (costPerItem !== undefined || packageDimensions !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
       productBatch.set(adminDb.collection('productPrivate').doc(id), {
         ...(costPerItem !== undefined ? { costPerItem } : {}),
+        ...(packageDimensions !== undefined ? { packageDimensions, packageDetailsUpdatedAt: new Date().toISOString() } : {}),
         ...(packagingProfileId !== undefined ? { packagingProfileId: packagingProfileId === null ? FieldValue.delete() : packagingProfileId } : {}),
         ...(productWeightKg !== undefined ? { productWeightKg: productWeightKg === null ? FieldValue.delete() : productWeightKg } : {}),
       }, { merge: true });

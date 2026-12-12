@@ -15,20 +15,29 @@ export function createUnitClaimId(orderId: string, itemId: string, unitIndex: nu
 
 export function getParcelPackageSnapshot(item: OrderItem): ShipmentParcelPackageSnapshot | null {
   const profile = item.packagingProfileSnapshot;
-  if (!isValidPackagingProfileSnapshot(profile)) return null;
   const dimensions = ProductPackageDimensionsSchema.safeParse(item.packageDimensions);
-  if (!dimensions.success || dimensions.data.weightKg !== profile.estimatedGrossWeightKg ||
-      dimensions.data.lengthCm !== profile.lengthCm || dimensions.data.widthCm !== profile.widthCm ||
-      dimensions.data.heightCm !== profile.heightCm) return null;
+  if (isValidPackagingProfileSnapshot(profile)) {
+    if (!dimensions.success || dimensions.data.weightKg !== profile.estimatedGrossWeightKg ||
+        dimensions.data.lengthCm !== profile.lengthCm || dimensions.data.widthCm !== profile.widthCm ||
+        dimensions.data.heightCm !== profile.heightCm) return null;
+    return {
+      source: 'packaging_profile',
+      profileId: profile.profileId,
+      profileName: profile.profileName,
+      profileVersion: profile.configurationVersion,
+      profileDimensionsCm: { length: profile.lengthCm, width: profile.widthCm, height: profile.heightCm },
+      tareWeightKg: profile.tareWeightKg,
+      contentsWeightKg: profile.productWeightKg,
+      estimatedGrossWeightKg: profile.estimatedGrossWeightKg,
+      snapshotAt: profile.snapshotAt,
+    };
+  }
+  const packageDetailsUpdatedAt = typeof item.packageDetailsUpdatedAt === 'string' ? item.packageDetailsUpdatedAt : null;
+  if (!dimensions.success || !packageDetailsUpdatedAt || !Number.isFinite(Date.parse(packageDetailsUpdatedAt))) return null;
   return {
-    profileId: profile.profileId,
-    profileName: profile.profileName,
-    profileVersion: profile.configurationVersion,
-    profileDimensionsCm: { length: profile.lengthCm, width: profile.widthCm, height: profile.heightCm },
-    tareWeightKg: profile.tareWeightKg,
-    contentsWeightKg: profile.productWeightKg,
-    estimatedGrossWeightKg: profile.estimatedGrossWeightKg,
-    snapshotAt: profile.snapshotAt,
+    source: 'product_package_details',
+    packageDimensions: { ...dimensions.data },
+    packageDetailsUpdatedAt,
   };
 }
 
@@ -55,7 +64,11 @@ export function buildShipmentParcels(
       });
     }
   }
-  const totalEstimatedWeightKg = parcels.reduce((sum, parcel) => sum + parcel.packageSnapshot.estimatedGrossWeightKg, 0);
+  const totalEstimatedWeightKg = parcels.reduce((sum, parcel) => sum + (
+    parcel.packageSnapshot.source === 'product_package_details'
+      ? parcel.packageSnapshot.packageDimensions.weightKg
+      : parcel.packageSnapshot.estimatedGrossWeightKg
+  ), 0);
   if (!parcels.length || parcels.length > MAX_PARCELS_PER_SHIPMENT ||
       !Number.isFinite(totalEstimatedWeightKg) || totalEstimatedWeightKg > MAX_SHIPMENT_GROSS_WEIGHT_KG) return null;
   return { parcels, totalEstimatedWeightKg };
@@ -100,7 +113,10 @@ export function inspectLegacyShipmentParcel(shipment: CasaioShipment, order: Ord
   }
   const packageSnapshot = getParcelPackageSnapshot(item);
   if (!packageSnapshot) return { status: 'ambiguous' as const };
-  const measured = validateMeasuredParcel(shipment.parcelPackage, packageSnapshot?.contentsWeightKg ?? 0);
+  const minimumWeight = packageSnapshot?.source === 'product_package_details'
+    ? packageSnapshot.packageDimensions.weightKg
+    : packageSnapshot?.contentsWeightKg ?? 0;
+  const measured = validateMeasuredParcel(shipment.parcelPackage, minimumWeight);
   if (!measured.valid || typeof shipment.parcelPackage.measuredAt !== 'string' ||
       !Number.isFinite(Date.parse(shipment.parcelPackage.measuredAt)) ||
       typeof shipment.parcelPackage.measuredBy !== 'string' || !shipment.parcelPackage.measuredBy.trim()) {
@@ -133,6 +149,12 @@ export function getLegacyShipmentParcel(shipment: CasaioShipment, order: Order |
 function isParcelPackageSnapshot(value: unknown): value is ShipmentParcelPackageSnapshot {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const snapshot = value as Record<string, unknown>;
+  if (snapshot.source === 'product_package_details') {
+    const dimensions = ProductPackageDimensionsSchema.safeParse(snapshot.packageDimensions);
+    return dimensions.success && typeof snapshot.packageDetailsUpdatedAt === 'string' &&
+      Number.isFinite(Date.parse(snapshot.packageDetailsUpdatedAt));
+  }
+  if (snapshot.source !== undefined && snapshot.source !== 'packaging_profile') return false;
   const dimensions = snapshot.profileDimensionsCm;
   return typeof snapshot.profileId === 'string' && Boolean(snapshot.profileId.trim()) &&
     typeof snapshot.profileName === 'string' && Boolean(snapshot.profileName.trim()) &&
@@ -160,7 +182,11 @@ function isShipmentParcel(value: unknown, supplierId: string): value is Shipment
   if (!measuredPackage || typeof measuredPackage !== 'object' || Array.isArray(measuredPackage) ||
       parcel.status !== 'measured') return false;
   const measurement = measuredPackage as Record<string, unknown>;
-  return validateMeasuredParcel(measurement, (parcel.packageSnapshot as ShipmentParcelPackageSnapshot).contentsWeightKg).valid &&
+  const packageSnapshot = parcel.packageSnapshot as ShipmentParcelPackageSnapshot;
+  const minimumWeight = packageSnapshot.source === 'product_package_details'
+    ? packageSnapshot.packageDimensions.weightKg
+    : packageSnapshot.contentsWeightKg;
+  return validateMeasuredParcel(measurement, minimumWeight).valid &&
     typeof measurement.measuredAt === 'string' && Number.isFinite(Date.parse(measurement.measuredAt)) &&
     typeof measurement.measuredBy === 'string' && Boolean(measurement.measuredBy.trim());
 }

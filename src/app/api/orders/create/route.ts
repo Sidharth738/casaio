@@ -14,7 +14,7 @@ import type {
 } from '@/types';
 import { requireServerUser } from '@/lib/firebase/server-auth';
 import { CURRENT_POLICY_VERSIONS } from '@/lib/auth/policy-acceptance';
-import { createPackagingProfileSnapshot, isPackagingProfileId, parsePackagingProfile } from '@/lib/products/packaging-profiles';
+import { parseProductPackageDimensions } from '@/lib/products/package-dimensions';
 import { createShippingAddressFingerprint, createShippingCartFingerprint, createShippingQuoteContextId } from '@/lib/shipping/quote-integrity';
 import { isShippingQuoteAcknowledgementValid, isShippingQuoteValidForCheckout } from '@/lib/shipping/quote-validation';
 import { createPickupMappingRateSnapshot } from '@/lib/shipments/pickup-mapping';
@@ -239,25 +239,21 @@ export async function POST(req: NextRequest) {
       ]);
       const productData = productSnap.data();
       const privateProduct = privateProductSnap.data();
-      const privatePackageDimensions = privateProduct?.packageDimensions;
+      const privatePackageDimensions = parseProductPackageDimensions(privateProduct?.packageDimensions);
+      const packageDetailsUpdatedAt = typeof privateProduct?.packageDetailsUpdatedAt === 'string'
+        ? privateProduct.packageDetailsUpdatedAt
+        : null;
+      const privatePackageTimestamp = packageDetailsUpdatedAt ? Date.parse(packageDetailsUpdatedAt) : Number.NaN;
       const trustedProductData = productData ? { ...productData } : undefined;
       if (trustedProductData) {
-        // Package measurements are authoritative only from the protected productPrivate record.
+        // New orders use only the seller/admin supplied packed dimensions from productPrivate.
         delete trustedProductData.packageDimensions;
         if (privatePackageDimensions !== undefined) trustedProductData.packageDimensions = privatePackageDimensions;
-        const assignedProfileId = privateProduct?.packagingProfileId;
-        if (typeof assignedProfileId === 'string') {
-          // An explicit profile assignment supersedes legacy dimensions. Invalid or inactive
-          // profiles are omitted so the paid historical order remains readable but shipment
-          // readiness will require an admin to correct the product before a new order uses it.
-          delete trustedProductData.packageDimensions;
-          const profileSnap = await adminDb.collection('packagingProfiles').doc(assignedProfileId).get();
-          const profile = profileSnap.exists ? parsePackagingProfile(assignedProfileId, profileSnap.data()) : null;
-          if (profile?.isActive) {
-            const profileSnapshot = createPackagingProfileSnapshot(profile, privateProduct?.productWeightKg, new Date().toISOString());
-            if (profileSnapshot) trustedProductData.packagingProfileSnapshot = profileSnapshot;
-          }
-        }
+        if (packageDetailsUpdatedAt && Number.isFinite(privatePackageTimestamp)) trustedProductData.packageDetailsUpdatedAt = packageDetailsUpdatedAt;
+      }
+
+      if (!privatePackageDimensions) {
+        return NextResponse.json({ error: 'Shipping cannot be estimated because this product is missing valid package details. Please contact the seller.' }, { status: 422 });
       }
 
       const validationRes = validatePurchasableProduct(trustedProductData, item);
@@ -267,8 +263,8 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      if (!validationRes.verifiedItem.packagingProfileSnapshot) {
-        return NextResponse.json({ error: 'Every product needs a valid packaging profile before checkout.' }, { status: 422 });
+      if (!validationRes.verifiedItem.packageDimensions || !Number.isFinite(privatePackageTimestamp)) {
+        return NextResponse.json({ error: 'Shipping cannot be estimated because this product is missing valid package details. Please contact the seller.' }, { status: 422 });
       }
 
       const verified = validationRes.verifiedItem;
@@ -513,31 +509,27 @@ export async function POST(req: NextRequest) {
       const productSnaps = await Promise.all(productRefs.map((ref) => transaction.get(ref)));
       const privateProductRefs = uniqueProductIds.map((id) => adminDb.collection('productPrivate').doc(id));
       const privateProductSnaps = await Promise.all(privateProductRefs.map((ref) => transaction.get(ref)));
-      const profileIds = privateProductSnaps.map((snapshot) => snapshot.data()?.packagingProfileId);
-      if (profileIds.some((id) => !isPackagingProfileId(id))) {
-        return { failed: true, error: 'A product packaging assignment changed. Request a new shipping estimate before checkout.', status: 409 };
-      }
-      const profileRefs = profileIds.map((id) => adminDb.collection('packagingProfiles').doc(id as string));
-      const profileSnaps = await Promise.all(profileRefs.map((ref) => transaction.get(ref)));
       const productIndex = new Map(uniqueProductIds.map((id, index) => [id, index]));
       const preparedItems = new Map(orderItemsWithIds.map((item) => [`${item.productId}::${item.variantSku || ''}`, item]));
       const transactionVerifiedItems: OrderItem[] = [];
       for (const item of verifiedOrderItems) {
         const index = productIndex.get(item.productId);
-        if (index === undefined || !productSnaps[index].exists || !profileSnaps[index].exists) {
-          return { failed: true, error: 'A product or packaging profile changed. Request a new shipping estimate before checkout.', status: 409 };
+        if (index === undefined || !productSnaps[index].exists || !privateProductSnaps[index].exists) {
+          return { failed: true, error: 'A product or its package details changed. Request a new shipping estimate before checkout.', status: 409 };
         }
         const privateProduct = privateProductSnaps[index].data();
-        const profileId = profileIds[index] as string;
-        const profile = parsePackagingProfile(profileId, profileSnaps[index].data());
-        if (!profile?.isActive) {
-          return { failed: true, error: 'A product packaging profile is inactive or unconfigured. Request a new shipping estimate after it is corrected.', status: 409 };
+        const packageDimensions = parseProductPackageDimensions(privateProduct?.packageDimensions);
+        const packageDetailsUpdatedAt = typeof privateProduct?.packageDetailsUpdatedAt === 'string'
+          ? privateProduct.packageDetailsUpdatedAt
+          : null;
+        if (!packageDimensions || !packageDetailsUpdatedAt || !Number.isFinite(Date.parse(packageDetailsUpdatedAt))) {
+          return { failed: true, error: 'This product is missing valid package details. Request a new shipping estimate after the seller corrects it.', status: 409 };
         }
-        const profileSnapshot = createPackagingProfileSnapshot(profile, privateProduct?.productWeightKg, now);
-        if (!profileSnapshot) {
-          return { failed: true, error: 'Product package information changed. Request a new shipping estimate before checkout.', status: 409 };
-        }
-        const currentProduct = { ...productSnaps[index].data(), packagingProfileSnapshot: profileSnapshot };
+        const currentProduct = {
+          ...productSnaps[index].data(),
+          packageDimensions,
+          packageDetailsUpdatedAt,
+        };
         const validation = validatePurchasableProduct(currentProduct, {
           productId: item.productId,
           variantSku: item.variantSku,

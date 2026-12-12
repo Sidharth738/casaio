@@ -144,12 +144,14 @@ export async function getProductById(id: string): Promise<Product | null> {
     const privateProduct = privateSnap.data();
     const costPerItem = privateProduct?.costPerItem ?? product.costPerItem;
     const packageDimensions = privateProduct?.packageDimensions;
+    const packageDetailsUpdatedAt = privateProduct?.packageDetailsUpdatedAt;
     const packagingProfileId = privateProduct?.packagingProfileId;
     const productWeightKg = privateProduct?.productWeightKg;
     return {
       ...product,
       ...(costPerItem === undefined ? {} : { costPerItem: Number(costPerItem) }),
       ...(packageDimensions && typeof packageDimensions === 'object' ? { packageDimensions } : {}),
+      ...(typeof packageDetailsUpdatedAt === 'string' ? { packageDetailsUpdatedAt } : {}),
       ...(isPackagingProfileId(packagingProfileId) ? { packagingProfileId } : {}),
       ...(typeof productWeightKg === 'number' ? { productWeightKg } : {}),
     };
@@ -158,6 +160,7 @@ export async function getProductById(id: string): Promise<Product | null> {
     const publicProduct = { ...product };
     delete publicProduct.costPerItem;
     delete publicProduct.packageDimensions;
+    delete publicProduct.packageDetailsUpdatedAt;
     delete publicProduct.packagingProfileId;
     delete publicProduct.productWeightKg;
     return publicProduct as Product;

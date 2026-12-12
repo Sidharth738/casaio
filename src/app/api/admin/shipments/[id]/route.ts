@@ -67,7 +67,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           (shipment.pickupMappingVersion !== undefined && mapping.configurationVersion !== shipment.pickupMappingVersion)) {
         throw Object.assign(new Error('The shipment pickup mapping changed or is no longer verified; review the draft before measuring'), { status: 409 });
       }
-      const checked = validateMeasuredParcel(parsed.data.measuredPackage, parcel.packageSnapshot.contentsWeightKg);
+      const minimumPackageWeight = parcel.packageSnapshot.source === 'product_package_details'
+        ? parcel.packageSnapshot.packageDimensions.weightKg
+        : parcel.packageSnapshot.contentsWeightKg;
+      const checked = validateMeasuredParcel(parsed.data.measuredPackage, minimumPackageWeight);
       if (!checked.valid) throw Object.assign(new Error(checked.reason), { status: 400 });
       const totalMeasuredWeight = shipment.parcels.reduce((sum, entry) =>
         sum + (entry.id === parcel.id ? checked.value.weightKg : entry.measuredPackage?.weightKg || 0), 0);

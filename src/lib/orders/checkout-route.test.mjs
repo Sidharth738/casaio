@@ -7,7 +7,6 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
 import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
 import { validatePurchasableProduct, validateShippingAddress } from './checkout-validation.js';
-import { createPackagingProfileSnapshot } from '../products/packaging-profiles.js';
 import { createShippingAddressFingerprint, createShippingCartFingerprint, createShippingQuoteContextId } from '../shipping/quote-integrity.js';
 import { createPickupMappingRateSnapshot } from '../shipments/pickup-mapping.js';
 
@@ -49,7 +48,7 @@ const validCustomerDetails = {
   phone: '+91 9876543210',
 };
 
-function setupCouponCheckout(coupon, { productStock = 10, transactionProductStock = productStock, customerId = 'user-101', legacyOrders = [], privatePackageDimensions, publicPackageDimensions, requiresAcknowledgement = false } = {}) {
+function setupCouponCheckout(coupon, { productStock = 10, transactionProductStock = productStock, customerId = 'user-101', legacyOrders = [], privatePackageDimensions = { weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 4 }, privatePackageDetailsUpdatedAt = '2026-12-01T00:00:00.000Z', publicPackageDimensions, requiresAcknowledgement = false } = {}) {
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: customerId, email: 'aarav@example.com' }));
   const documents = new Map([
     [`users/${customerId}`, { role: 'customer', status: 'active' }],
@@ -74,9 +73,8 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
       ...(publicPackageDimensions ? { packageDimensions: publicPackageDimensions } : {}),
     }],
     ['productPrivate/coupon-test-product', {
-      packagingProfileId: 'small',
-      productWeightKg: 0.5,
       ...(privatePackageDimensions ? { packageDimensions: privatePackageDimensions } : {}),
+      ...(privatePackageDimensions ? { packageDetailsUpdatedAt: privatePackageDetailsUpdatedAt } : {}),
     }],
     ['packagingProfiles/small', {
       profileId: 'small', displayName: 'Small', configurationVersion: 1,
@@ -194,22 +192,12 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
     const verifiedItems = (Array.isArray(body.items) ? body.items : []).flatMap((line) => {
       const product = documents.get(`products/${line.productId}`);
       const privateProduct = documents.get(`productPrivate/${line.productId}`);
-      const profileId = privateProduct?.packagingProfileId;
-      const profile = profileId ? documents.get(`packagingProfiles/${profileId}`) : null;
-      const snapshot = profile && createPackagingProfileSnapshot({
-        id: profileId,
-        displayName: profile.displayName,
-        configurationVersion: profile.configurationVersion,
-        lengthCm: profile.lengthCm,
-        widthCm: profile.widthCm,
-        heightCm: profile.heightCm,
-        tareWeightKg: profile.tareWeightKg,
-        maxSupportedGrossWeightKg: profile.maxSupportedGrossWeightKg,
-        isActive: profile.isActive,
-        createdAt: profile.createdAt,
-        updatedAt: profile.updatedAt,
-      }, privateProduct.productWeightKg, '2026-12-01T00:00:00.000Z');
-      const result = validatePurchasableProduct(product && snapshot ? { ...product, packagingProfileSnapshot: snapshot } : product, line);
+      const trustedProduct = product && privateProduct ? {
+        ...product,
+        packageDimensions: privateProduct.packageDimensions,
+        packageDetailsUpdatedAt: privateProduct.packageDetailsUpdatedAt,
+      } : product;
+      const result = validatePurchasableProduct(trustedProduct, line);
       return result.verifiedItem ? [result.verifiedItem] : [];
     });
     const mapping = documents.get('supplierPickupMappings/seller-1');
@@ -361,7 +349,7 @@ test('route handler: browser review boolean cannot replace server-recorded chang
   assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
 });
 
-test('route handler: new order items snapshot the configured private profile, not client or legacy dimensions', async () => {
+test('route handler: new order items snapshot private product package details, not client-supplied dimensions', async () => {
   const privateDimensions = { weightKg: 0.7, lengthCm: 15, widthCm: 10, heightCm: 5 };
   const publicDimensions = { weightKg: 99, lengthCm: 99, widthCm: 99, heightCm: 99 };
   const { documents, request } = setupCouponCheckout(null, { privatePackageDimensions: privateDimensions, publicPackageDimensions: publicDimensions });
@@ -372,10 +360,35 @@ test('route handler: new order items snapshot the configured private profile, no
   const order = documents.get(`orders/${body.orderId}`);
 
   assert.equal(response.status, 200);
-  assert.equal(order.items[0].packagingProfileSnapshot.profileId, 'small');
-  assert.equal(order.items[0].packagingProfileSnapshot.lengthCm, 10);
-  assert.equal(order.items[0].packagingProfileSnapshot.estimatedGrossWeightKg, 0.6);
+  assert.deepEqual(order.items[0].packageDimensions, privateDimensions);
+  assert.equal(order.items[0].packageDetailsUpdatedAt, '2026-12-01T00:00:00.000Z');
+  assert.equal(order.items[0].packagingProfileSnapshot, undefined);
   assert.notDeepEqual(order.items[0].packageDimensions, publicDimensions);
+  documents.set('productPrivate/coupon-test-product', {
+    packageDimensions: { weightKg: 4, lengthCm: 60, widthCm: 40, heightCm: 30 },
+    packageDetailsUpdatedAt: '2026-12-11T10:00:00.000Z',
+  });
+  assert.deepEqual(order.items[0].packageDimensions, privateDimensions, 'later product edits do not rewrite the captured order snapshot');
+});
+
+test('route handler: new order rejects a product without valid private package details', async () => {
+  const { documents, request } = setupCouponCheckout(null, { privatePackageDimensions: null });
+  const response = await POST(request(couponRequestId('package-details-missing'), '', 1));
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /missing valid package details/i);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
+});
+
+test('route handler: new order requires a saved package-details timestamp before accepting dimensions', async () => {
+  const { documents, request } = setupCouponCheckout(null, { privatePackageDetailsUpdatedAt: null });
+  const response = await POST(request(couponRequestId('package-date-missing'), '', 1));
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /missing valid package details/i);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
 });
 
 test('route handler: rejects missing or invalid checkoutRequestId', async () => {
@@ -398,7 +411,6 @@ test('route handler: rejects missing or invalid checkoutRequestId', async () => 
         }),
       };
     }
-    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: false, data: () => undefined }) }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -466,7 +478,10 @@ test('route handler: rejects inactive/draft/archived product with 400', async ()
         }),
       };
     }
-    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: false, data: () => undefined }) }) };
+    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: true, data: () => ({
+      packageDimensions: { weightKg: 0.8, lengthCm: 20, widthCm: 14, heightCm: 9 },
+      packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+    }) }) }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -542,7 +557,10 @@ test('route handler: rejects invalid or missing variant on variant product with 
         }),
       };
     }
-    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: false, data: () => undefined }) }) };
+    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: true, data: () => ({
+      packageDimensions: { weightKg: 0.8, lengthCm: 20, widthCm: 14, heightCm: 9 },
+      packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+    }) }) }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -626,7 +644,10 @@ test('route handler: rejects insufficient stock in initial check with 400', asyn
         }),
       };
     }
-    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: false, data: () => undefined }) }) };
+    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: true, data: () => ({
+      packageDimensions: { weightKg: 0.8, lengthCm: 20, widthCm: 14, heightCm: 9 },
+      packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+    }) }) }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -653,16 +674,11 @@ test('route handler: ignores client-supplied tampered prices and creates pending
   let committedOrderItemFinanceSnapshot = null;
   let committedProductUpdate = null;
   let cartCleared = false;
-  const packageProfile = {
-    id: 'small', displayName: 'Small', configurationVersion: 1,
-    lengthCm: 10, widthCm: 8, heightCm: 4, tareWeightKg: 0.1,
-    maxSupportedGrossWeightKg: 2, isActive: true,
-    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
-  };
-  const packageSnapshot = createPackagingProfileSnapshot(packageProfile, 0.5, '2026-12-01T00:00:00.000Z');
+  const packageDimensions = { weightKg: 0.6, lengthCm: 10, widthCm: 8, heightCm: 4 };
   const trustedItem = validatePurchasableProduct({
     title: 'Hand-carved Teak Mirror', price: 14500, stock: 8, status: 'active',
-    sellerId: 'seller-carvings', sellerStoreName: 'Royal Carvings', packagingProfileSnapshot: packageSnapshot,
+    sellerId: 'seller-carvings', sellerStoreName: 'Royal Carvings', packageDimensions,
+    packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
   }, { productId: 'mirror-1', quantity: 2 }).verifiedItem;
   const cleanAddress = validateShippingAddress(validShippingAddress).cleanAddress;
   const quoteId = '00000000-0000-4000-8000-000000000001';
@@ -745,9 +761,8 @@ test('route handler: ignores client-supplied tampered prices and creates pending
         add: async () => ({ id: 'notif-1' }),
       };
     }
-    if (colName === 'productPrivate') return { doc: (id) => ({ id, path: `mock/productPrivate/${id}`, get: async () => ({ exists: true, data: () => ({ packagingProfileId: 'small', productWeightKg: 0.5, costPerItem: 7000 }) }) }) };
+    if (colName === 'productPrivate') return { doc: (id) => ({ id, path: `mock/productPrivate/${id}`, get: async () => ({ exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z', costPerItem: 7000 }) }) }) };
     if (colName === 'orderItemFinanceSnapshots') return { doc: (id) => ({ id, path: `mock/orderItemFinanceSnapshots/${id}` }) };
-    if (colName === 'packagingProfiles') return { doc: (id) => ({ id, path: `mock/packagingProfiles/${id}`, get: async () => ({ exists: true, data: () => ({ ...packageProfile, profileId: 'small' }) }) }) };
     if (colName === 'supplierPickupMappings' || colName === 'sellers' || colName === 'shippingQuotes' || colName === 'shippingQuoteConsumptions' || colName === 'shippingQuoteContexts') return { doc: (id) => ({ id, path: `mock/${colName}/${id}` }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
@@ -761,8 +776,7 @@ test('route handler: ignores client-supplied tampered prices and creates pending
         if (ref.path?.includes('supplierPickupMappings')) return { exists: true, id: pickup.mapping.id, data: () => pickup.mapping };
         if (ref.path?.includes('sellers')) return { exists: true, data: () => ({ status: 'approved' }) };
         if (ref.path?.includes('users/seller-carvings')) return { exists: true, data: () => ({ status: 'active', role: 'seller' }) };
-        if (ref.path?.includes('productPrivate')) return { exists: true, data: () => ({ packagingProfileId: 'small', productWeightKg: 0.5, costPerItem: 7000 }) };
-        if (ref.path?.includes('packagingProfiles')) return { exists: true, data: () => ({ ...packageProfile, profileId: 'small' }) };
+        if (ref.path?.includes('productPrivate')) return { exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z', costPerItem: 7000 }) };
         if (ref.path?.includes('products')) {
           return {
             exists: true,
@@ -874,16 +888,10 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
   }));
 
   let writesCommitted = false;
-  const packageProfile = {
-    profileId: 'small', displayName: 'Small', configurationVersion: 1,
-    lengthCm: 10, widthCm: 8, heightCm: 4, tareWeightKg: 0.1,
-    maxSupportedGrossWeightKg: 2, isActive: true,
-    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
-  };
-  const packageSnapshot = createPackagingProfileSnapshot({ ...packageProfile, id: 'small' }, 0.5, '2026-12-01T00:00:00.000Z');
+  const packageDimensions = { weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 4 };
   const trustedItem = validatePurchasableProduct({
     title: 'Rare Vintage Vase', price: 20000, stock: 1, status: 'active', sellerId: 'seller-vintage',
-    packagingProfileSnapshot: packageSnapshot,
+    packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
   }, { productId: 'vase-1', quantity: 1 }).verifiedItem;
   const cleanAddress = validateShippingAddress(validShippingAddress).cleanAddress;
   const quoteId = '00000000-0000-4000-8000-000000000001';
@@ -959,8 +967,7 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
         }),
       };
     }
-    if (colName === 'productPrivate') return { doc: (id) => ({ path: `mock/productPrivate/${id}`, get: async () => ({ exists: true, data: () => ({ packagingProfileId: 'small', productWeightKg: 0.5 }) }) }) };
-    if (colName === 'packagingProfiles') return { doc: (id) => ({ path: `mock/packagingProfiles/${id}`, get: async () => ({ exists: true, data: () => packageProfile }) }) };
+    if (colName === 'productPrivate') return { doc: (id) => ({ path: `mock/productPrivate/${id}`, get: async () => ({ exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z' }) }) }) };
     if (colName === 'supplierPickupMappings' || colName === 'sellers' || colName === 'shippingQuotes' || colName === 'shippingQuoteConsumptions' || colName === 'shippingQuoteContexts') return { doc: (id) => ({ id, path: `mock/${colName}/${id}` }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
@@ -975,8 +982,7 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
         if (ref.path?.includes('supplierPickupMappings')) return { exists: true, id: pickup.mapping.id, data: () => pickup.mapping };
         if (ref.path?.includes('sellers')) return { exists: true, data: () => ({ status: 'approved' }) };
         if (ref.path?.includes('users/seller-vintage')) return { exists: true, data: () => ({ status: 'active', role: 'seller' }) };
-        if (ref.path?.includes('productPrivate')) return { exists: true, data: () => ({ packagingProfileId: 'small', productWeightKg: 0.5 }) };
-        if (ref.path?.includes('packagingProfiles')) return { exists: true, data: () => packageProfile };
+        if (ref.path?.includes('productPrivate')) return { exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z' }) };
         if (ref.path?.includes('products')) {
           return {
             exists: true,

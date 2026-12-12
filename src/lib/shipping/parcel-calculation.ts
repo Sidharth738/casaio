@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { OrderItem } from '@/types';
 import type { SupplierPickupMapping } from '@/types/shipment';
+import { parseProductPackageDimensions } from '@/lib/products/package-dimensions';
 import { isValidPackagingProfileSnapshot } from '@/lib/products/packaging-profiles';
 import { createPickupMappingRateSnapshot } from '@/lib/shipments/pickup-mapping';
 
@@ -11,13 +12,16 @@ export interface ShippingParcel {
   supplierId: string;
   itemReference: string;
   unitIndex: number;
-  profileId: string;
-  profileVersion: number;
+  packageSource: 'product_package_details' | 'legacy_packaging_profile';
+  profileId?: string;
+  profileVersion?: number;
+  packageDimensions?: NonNullable<OrderItem['packageDimensions']>;
+  packageDetailsUpdatedAt?: string;
   lengthCm: number;
   widthCm: number;
   heightCm: number;
-  contentsWeightKg: number;
-  tareWeightKg: number;
+  contentsWeightKg?: number;
+  tareWeightKg?: number;
   grossWeightKg: number;
 }
 
@@ -61,15 +65,27 @@ export function calculateShippingParcels(
     if (!Number.isSafeInteger(item.quantity) || item.quantity <= 0 || item.quantity > 99) {
       return { ok: false, error: 'A cart item has an invalid quantity.' };
     }
-    const profile = item.packagingProfileSnapshot;
-    if (!isValidPackagingProfileSnapshot(profile)) {
-      return { ok: false, error: `A configured packaging profile is required for ${item.title || item.productId}.` };
+    const productPackage = parseProductPackageDimensions(item.packageDimensions);
+    const packageDetailsUpdatedAt = typeof item.packageDetailsUpdatedAt === 'string' ? item.packageDetailsUpdatedAt : null;
+    if (productPackage && (!packageDetailsUpdatedAt || !Number.isFinite(Date.parse(packageDetailsUpdatedAt)))) {
+      return { ok: false, error: `Saved package details are required for ${item.title || item.productId}.` };
     }
-    const grossWeightKg = profile.productWeightKg + profile.tareWeightKg;
-    if (!positiveFinite(profile.lengthCm) || !positiveFinite(profile.widthCm) || !positiveFinite(profile.heightCm) ||
-        !positiveFinite(profile.productWeightKg) || !positiveFinite(profile.tareWeightKg) ||
-        !positiveFinite(grossWeightKg) || grossWeightKg > profile.maxSupportedGrossWeightKg) {
-      return { ok: false, error: `Packaging information is invalid or exceeds its maximum for ${item.title || item.productId}.` };
+    const profile = productPackage ? null : item.packagingProfileSnapshot;
+    if (!productPackage && !isValidPackagingProfileSnapshot(profile)) {
+      return { ok: false, error: `Valid package details are required for ${item.title || item.productId}.` };
+    }
+    const dimensions = productPackage || {
+      lengthCm: profile!.lengthCm,
+      widthCm: profile!.widthCm,
+      heightCm: profile!.heightCm,
+    };
+    const contentsWeightKg = productPackage?.weightKg ?? profile!.productWeightKg;
+    const tareWeightKg = productPackage ? 0 : profile!.tareWeightKg;
+    const grossWeightKg = productPackage?.weightKg ?? (profile!.productWeightKg + profile!.tareWeightKg);
+    if (!positiveFinite(dimensions.lengthCm) || !positiveFinite(dimensions.widthCm) || !positiveFinite(dimensions.heightCm) ||
+        !positiveFinite(contentsWeightKg) || !positiveFinite(grossWeightKg) ||
+        (profile && (!positiveFinite(tareWeightKg) || grossWeightKg > profile.maxSupportedGrossWeightKg))) {
+      return { ok: false, error: `Package information is invalid or exceeds its maximum for ${item.title || item.productId}.` };
     }
     expectedParcelCount += item.quantity;
     const itemReference = `${item.productId}::${item.variantSku || ''}`;
@@ -87,13 +103,19 @@ export function calculateShippingParcels(
         supplierId: item.sellerId,
         itemReference,
         unitIndex,
-        profileId: profile.profileId,
-        profileVersion: profile.configurationVersion,
-        lengthCm: profile.lengthCm,
-        widthCm: profile.widthCm,
-        heightCm: profile.heightCm,
-        contentsWeightKg: profile.productWeightKg,
-        tareWeightKg: profile.tareWeightKg,
+        packageSource: productPackage ? 'product_package_details' : 'legacy_packaging_profile',
+        ...(productPackage ? {
+          packageDimensions: { ...productPackage },
+          packageDetailsUpdatedAt: packageDetailsUpdatedAt!,
+        } : {
+          profileId: profile!.profileId,
+          profileVersion: profile!.configurationVersion,
+          contentsWeightKg,
+          tareWeightKg,
+        }),
+        lengthCm: dimensions.lengthCm,
+        widthCm: dimensions.widthCm,
+        heightCm: dimensions.heightCm,
         grossWeightKg,
       });
     }

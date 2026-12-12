@@ -56,7 +56,7 @@ export async function PUT(
           if (costPerItem !== undefined || packageDimensions !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
             batch.set(adminDb.collection('productPrivate').doc(productId), {
               ...(costPerItem !== undefined ? { costPerItem } : {}),
-              ...(packageDimensions !== undefined ? { packageDimensions } : {}),
+              ...(packageDimensions !== undefined ? { packageDimensions, packageDetailsUpdatedAt: publicUpdates.updatedAt } : {}),
               ...(packagingProfileId !== undefined ? { packagingProfileId: packagingProfileId === null ? FieldValue.delete() : packagingProfileId } : {}),
               ...(productWeightKg !== undefined ? { productWeightKg: productWeightKg === null ? FieldValue.delete() : productWeightKg } : {}),
             }, { merge: true });
@@ -89,9 +89,6 @@ export async function PUT(
     const updates = { ...(body as Record<string, unknown>) };
     delete updates.sellerId;
 
-    if (updates.packageDimensions !== undefined) {
-      return NextResponse.json({ error: 'Use a centrally configured packaging profile; product dimensions cannot be submitted directly.' }, { status: 400 });
-    }
     if (Object.prototype.hasOwnProperty.call(updates, 'packagingProfileId') ||
         Object.prototype.hasOwnProperty.call(updates, 'productWeightKg')) {
       const profileId = updates.packagingProfileId;
@@ -106,7 +103,7 @@ export async function PUT(
     }
 
     const now = new Date().toISOString();
-    const { costPerItem, packagingProfileId, productWeightKg, ...publicUpdates } = updates;
+    const { costPerItem, packageDimensions, packagingProfileId, productWeightKg, ...publicUpdates } = updates;
     const sanitizedUpdates = {
       ...publicUpdates,
       ...(costPerItem !== undefined ? { costPerItem: FieldValue.delete() } : {}),
@@ -117,9 +114,10 @@ export async function PUT(
 
     const productBatch = adminDb.batch();
     productBatch.update(docRef, sanitizedUpdates);
-    if (costPerItem !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
+    if (costPerItem !== undefined || packageDimensions !== undefined || packagingProfileId !== undefined || productWeightKg !== undefined) {
       productBatch.set(adminDb.collection('productPrivate').doc(id), {
         ...(costPerItem !== undefined ? { costPerItem } : {}),
+        ...(packageDimensions !== undefined ? { packageDimensions, packageDetailsUpdatedAt: now } : {}),
         ...(packagingProfileId !== undefined ? { packagingProfileId: packagingProfileId === null ? FieldValue.delete() : packagingProfileId } : {}),
         ...(productWeightKg !== undefined ? { productWeightKg: productWeightKg === null ? FieldValue.delete() : productWeightKg } : {}),
       }, { merge: true });

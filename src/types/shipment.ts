@@ -18,7 +18,8 @@ export type ShipmentStatus =
 
 export type ShipmentParcelStatus = 'awaiting_measurement' | 'measured';
 
-export interface ShipmentParcelPackageSnapshot {
+export interface ProfileShipmentParcelPackageSnapshot {
+  source?: 'packaging_profile';
   profileId: PackagingProfileSnapshot['profileId'];
   profileName: string;
   profileVersion: number;
@@ -28,6 +29,15 @@ export interface ShipmentParcelPackageSnapshot {
   estimatedGrossWeightKg: number;
   snapshotAt: string;
 }
+
+export interface ProductShipmentParcelPackageSnapshot {
+  source: 'product_package_details';
+  packageDimensions: ProductPackageDimensions;
+  packageDetailsUpdatedAt: string;
+}
+
+/** New shipments use product details; profile snapshots remain readable for historical orders. */
+export type ShipmentParcelPackageSnapshot = ProfileShipmentParcelPackageSnapshot | ProductShipmentParcelPackageSnapshot;
 
 export interface ShipmentMeasuredPackage {
   lengthCm: number;
@@ -95,6 +105,7 @@ export interface CasaioShipment {
     itemId: string;
     quantity: number;
     packageDimensions?: ProductPackageDimensions;
+    packageDetailsUpdatedAt?: string;
     packagingProfileSnapshot?: PackagingProfileSnapshot;
   }>;
   /** New shipments store independently measured physical parcels here. */

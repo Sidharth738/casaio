@@ -60,6 +60,26 @@ test('only the owning seller can assign a centrally configured packaging profile
   assert.equal(otherSellerStore.writes.length, 0);
 });
 
+test('only the owning seller can update product package details and invalid measurements are rejected', async () => {
+  const packageDimensions = { weightKg: 1.25, lengthCm: 42.5, widthCm: 30, heightCm: 18 };
+  const store = makeStore();
+  const accepted = await processSellerProductUpdate(seller, 'product-one', { packageDimensions }, store);
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(store.writes[0].updates.packageDimensions, packageDimensions);
+
+  const otherSellerStore = makeStore({ products: { 'product-one': { ...current, sellerId: 'seller-two' } } });
+  const rejectedOwner = await processSellerProductUpdate(seller, 'product-one', { packageDimensions }, otherSellerStore);
+  assert.equal(rejectedOwner.status, 403);
+  assert.equal(otherSellerStore.writes.length, 0);
+
+  const invalidStore = makeStore();
+  const rejectedDimensions = await processSellerProductUpdate(seller, 'product-one', {
+    packageDimensions: { ...packageDimensions, lengthCm: 0 },
+  }, invalidStore);
+  assert.equal(rejectedDimensions.status, 400);
+  assert.equal(invalidStore.writes.length, 0);
+});
+
 test('seller cannot use inactive, unknown, or overweight packaging profiles', async () => {
   const inactive = makeStore({ profiles: { small: { ...smallProfile, isActive: false } } });
   const unknown = makeStore({ profiles: {} });
