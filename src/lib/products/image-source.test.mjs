@@ -33,7 +33,7 @@ test('rejects invalid, insecure, credentialed, and protocol-relative sources', (
   assert.equal(getSafeProductImageSource(undefined), null);
 });
 
-test('allows valid Telegram file IDs and encodes them in the private media route', () => {
+test('allows valid Telegram file IDs and encodes them in the media proxy route', () => {
   assert.equal(
     getSafeProductImageSource('AgACAgQAAxkBAAI_123-abc_DEF'),
     '/api/telegram/media?fileId=AgACAgQAAxkBAAI_123-abc_DEF',
@@ -41,5 +41,20 @@ test('allows valid Telegram file IDs and encodes them in the private media route
   assert.equal(
     getSafeProductImageSource('abc%2Fdef'),
     null,
+  );
+});
+
+test('binds Telegram media URLs to their product when a product ID is available', () => {
+  assert.equal(
+    getSafeProductImageSource('/api/telegram/media?fileId=AgACAgQAAxkBAAI_123-abc_DEF', 'product-123'),
+    '/api/telegram/media?fileId=AgACAgQAAxkBAAI_123-abc_DEF&productId=product-123',
+  );
+  assert.equal(
+    getSafeProductImageSource('AgACAgQAAxkBAAI_123-abc_DEF', 'product-123'),
+    '/api/telegram/media?fileId=AgACAgQAAxkBAAI_123-abc_DEF&productId=product-123',
+  );
+  assert.equal(
+    getSafeProductImageSource('/api/telegram/media?fileId=AgACAgQAAxkBAAI_123-abc_DEF', 'invalid/id'),
+    '/api/telegram/media?fileId=AgACAgQAAxkBAAI_123-abc_DEF',
   );
 });

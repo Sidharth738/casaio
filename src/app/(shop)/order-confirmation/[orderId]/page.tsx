@@ -180,7 +180,7 @@ export default function OrderConfirmationPage() {
               {order.items.map((item, idx) => (
                 <div key={idx} className="py-3.5 first:pt-0 last:pb-0 flex items-center gap-3.5">
                   <div className="relative w-14 h-14 rounded-lg bg-zinc-100 overflow-hidden shrink-0 border border-zinc-200">
-                    <SafeProductImage src={item.imageUrl} alt={item.title} sizes="56px" />
+                    <SafeProductImage productId={item.productId} src={item.imageUrl} alt={item.title} sizes="56px" />
                   </div>
 
                   <div className="flex-1 min-w-0">

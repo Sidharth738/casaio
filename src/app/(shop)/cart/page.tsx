@@ -79,7 +79,7 @@ export default function CartPage() {
                   <div key={key} className="py-6 flex flex-col sm:flex-row gap-5">
                     {/* Image */}
                     <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden bg-zinc-100 shrink-0 border border-zinc-200/80">
-                      <SafeProductImage src={item.imageUrl} alt={item.title} sizes="112px" fallbackIconClassName="w-8 h-8" />
+                      <SafeProductImage productId={item.productId} src={item.imageUrl} alt={item.title} sizes="112px" fallbackIconClassName="w-8 h-8" />
                     </div>
 
                     {/* Details */}

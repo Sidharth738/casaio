@@ -13,6 +13,7 @@ import type { Category, Product } from '@/types';
 import { JsonLd } from '@/components/seo/JsonLd';
 import { absoluteUrl, cleanDescription, createPageMetadata } from '@/lib/seo';
 import { BASE_CURRENCY } from '@/lib/currency';
+import { getSafeProductImageSource } from '@/lib/products/image-source';
 
 interface ProductPageProps {
   params: Promise<{ slug: string }>;
@@ -35,12 +36,15 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
   }
 
   const primaryImage = product.images.find((img) => img.isPrimary) ?? product.images[0];
+  const primaryImageSource = getSafeProductImageSource(primaryImage?.url, product.id);
   const description = cleanDescription(product.shortDescription || product.description || product.title);
   return createPageMetadata({
     title: product.title,
     description,
     path: `/products/${product.slug}`,
-    image: primaryImage?.url,
+    image: primaryImageSource
+      ? primaryImageSource.startsWith('/') ? absoluteUrl(primaryImageSource) : primaryImageSource
+      : undefined,
     imageAlt: primaryImage?.altText || product.title,
   });
 }
@@ -80,7 +84,9 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
           description: cleanDescription(product.description || product.title, 500),
           image: product.images
             .filter((image) => image.url && image.mediaType !== 'video')
-            .map((image) => image.url),
+            .map((image) => getSafeProductImageSource(image.url, product.id))
+            .filter((image): image is string => image !== null)
+            .map((image) => image.startsWith('/') ? absoluteUrl(image) : image),
           ...(product.sku ? { sku: product.sku } : {}),
           offers: {
             '@type': 'Offer',
@@ -145,7 +151,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 xl:gap-14 items-start">
           {/* Left Column: Image Gallery */}
           <div className="lg:col-span-7">
-            <ProductImageGallery images={product.images} title={product.title} />
+            <ProductImageGallery productId={product.id} images={product.images} title={product.title} />
           </div>
 
           {/* Right Column: Details & Purchasing Actions */}

@@ -56,9 +56,9 @@ class PaymentRequestTimeoutError extends Error {
   }
 }
 
-function CheckoutItemThumbnail({ imageUrl, title }: { imageUrl: unknown; title: string }) {
+function CheckoutItemThumbnail({ imageUrl, productId, title }: { imageUrl: unknown; productId: string; title: string }) {
   const [failed, setFailed] = useState(false);
-  const imageSource = getSafeProductImageSource(imageUrl);
+  const imageSource = getSafeProductImageSource(imageUrl, productId);
 
   if (!imageSource || failed) {
     return (
@@ -1162,7 +1162,7 @@ export default function CheckoutPage() {
                       className="pt-3.5 first:pt-0 flex items-center gap-3"
                     >
                       <div className="relative w-12 h-12 rounded-lg bg-zinc-100 overflow-hidden shrink-0 border border-zinc-200">
-                        <CheckoutItemThumbnail imageUrl={item.imageUrl} title={item.title} />
+                        <CheckoutItemThumbnail imageUrl={item.imageUrl} productId={item.productId} title={item.title} />
                         <span className="absolute bottom-0 right-0 bg-zinc-900 text-white text-[10px] font-bold w-4 h-4 flex items-center justify-center rounded-tl">
                           {item.quantity}
                         </span>

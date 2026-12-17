@@ -332,6 +332,7 @@ export default function OrderDetailPage() {
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="relative w-16 h-16 rounded-lg bg-zinc-100 overflow-hidden shrink-0 border border-zinc-200">
                   <SafeProductImage
+                    productId={item.productId}
                     src={item.imageUrl}
                     alt={item.title}
                     sizes="64px"

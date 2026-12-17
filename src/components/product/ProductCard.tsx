@@ -24,7 +24,7 @@ export function ProductCard({ product, className }: ProductCardProps) {
 
   const productImages = Array.isArray(product.images) ? product.images : [];
   const primaryImage = productImages.find((img) => img?.isPrimary) ?? productImages[0];
-  const imageSource = getSafeProductImageSource(primaryImage?.url);
+  const imageSource = getSafeProductImageSource(primaryImage?.url, product.id);
   const discount =
     product.compareAtPrice && product.compareAtPrice > product.price
       ? Math.round(((product.compareAtPrice - product.price) / product.compareAtPrice) * 100)

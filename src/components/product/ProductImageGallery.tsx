@@ -8,11 +8,12 @@ import { cn } from '@/lib/utils';
 import { getSafeProductImageSource } from '@/lib/products/image-source';
 
 interface Props {
+  productId: string;
   images: ProductImage[];
   title: string;
 }
 
-export function ProductImageGallery({ images, title }: Props) {
+export function ProductImageGallery({ productId, images, title }: Props) {
   const productImages = Array.isArray(images)
     ? images.filter((image): image is ProductImage => Boolean(image && typeof image === 'object'))
     : [];
@@ -30,7 +31,7 @@ export function ProductImageGallery({ images, title }: Props) {
   }
 
   const active = productImages[current];
-  const activeSource = getSafeProductImageSource(active.url);
+  const activeSource = getSafeProductImageSource(active.url, productId);
   const showActiveImage = activeSource !== null && !failedSources.has(activeSource);
 
   const markSourceFailed = (source: string) => {
@@ -84,7 +85,7 @@ export function ProductImageGallery({ images, title }: Props) {
       {productImages.length > 1 && (
         <div className="flex gap-2 overflow-x-auto pb-1">
           {productImages.map((img, idx) => {
-            const source = getSafeProductImageSource(img.url);
+            const source = getSafeProductImageSource(img.url, productId);
             return (
               <button
                 key={idx}

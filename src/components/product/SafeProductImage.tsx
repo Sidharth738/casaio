@@ -7,6 +7,7 @@ import { getSafeProductImageSource } from '@/lib/products/image-source';
 
 interface SafeProductImageProps {
   src: unknown;
+  productId?: string;
   alt: string;
   sizes: string;
   className?: string;
@@ -16,13 +17,14 @@ interface SafeProductImageProps {
 /** Renders only sources accepted by the shared Next Image allowlist. */
 export function SafeProductImage({
   src,
+  productId,
   alt,
   sizes,
   className = 'object-cover',
   fallbackIconClassName = 'h-6 w-6',
 }: SafeProductImageProps) {
   const [failedSource, setFailedSource] = useState<string | null>(null);
-  const imageSource = getSafeProductImageSource(src);
+  const imageSource = getSafeProductImageSource(src, productId);
 
   if (!imageSource || failedSource === imageSource) {
     return (
@@ -39,6 +41,7 @@ export function SafeProductImage({
   return (
     <Image
       src={imageSource}
+      unoptimized={imageSource.startsWith('/api/telegram/media?')}
       alt={alt}
       fill
       sizes={sizes}

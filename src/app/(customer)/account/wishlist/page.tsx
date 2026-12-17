@@ -80,6 +80,7 @@ export default function WishlistPage() {
               {/* Image */}
               <div className="relative aspect-4/3 overflow-hidden bg-zinc-100">
                 <SafeProductImage
+                  productId={item.productId}
                   src={item.imageUrl}
                   alt={item.title}
                   sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
