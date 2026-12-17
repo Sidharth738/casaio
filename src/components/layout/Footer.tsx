@@ -73,7 +73,7 @@ export function Footer() {
               <Logo size="md" />
             </div>
             <p className="text-xs text-zinc-400 leading-relaxed max-w-sm">
-              Casaio is a premier modern e-commerce dropshipping destination curating exquisite home furnishings, artisan decor, and architectural living essentials.
+              Shop curated home decor, furniture, and lighting from Casaio suppliers. Serving customers across India with INR pricing and delivery details shown before checkout.
             </p>
 
           </div>
@@ -84,11 +84,8 @@ export function Footer() {
               Curated Collections
             </h2>
             <ul className="space-y-2.5 text-xs text-zinc-400">
-              <li><Link href="/categories/living-room" className="hover:text-orange-400 transition-colors">Living Room</Link></li>
-              <li><Link href="/categories/lighting" className="hover:text-orange-400 transition-colors">Architectural Lighting</Link></li>
-              <li><Link href="/categories/decor" className="hover:text-orange-400 transition-colors">Artisan Home Decor</Link></li>
-              <li><Link href="/categories/kitchen" className="hover:text-orange-400 transition-colors">Dining & Kitchen</Link></li>
-              <li><Link href="/categories/bedroom" className="hover:text-orange-400 transition-colors">Bedroom Sanctuary</Link></li>
+              <li><Link href="/products" className="hover:text-orange-400 transition-colors">Shop All Products</Link></li>
+              <li><Link href="/categories" className="hover:text-orange-400 transition-colors">Browse All Categories</Link></li>
               <li><Link href="/products?sort=newest" className="hover:text-orange-400 transition-colors">New Arrivals</Link></li>
             </ul>
           </div>

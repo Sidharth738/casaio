@@ -9,7 +9,7 @@ import { CategorySortSelect } from '@/components/product/CategorySortSelect';
 import { getPublicCategoryBySlug, getPublicProductPage } from '@/lib/firebase/server-catalog';
 import type { Product, Category } from '@/types';
 import { JsonLd } from '@/components/seo/JsonLd';
-import { absoluteUrl, cleanDescription, createPageMetadata } from '@/lib/seo';
+import { absoluteUrl, createPageMetadata, descriptionOrFallback } from '@/lib/seo';
 
 interface PageProps {
   params: Promise<{ slug: string }>;
@@ -28,8 +28,11 @@ export async function generateMetadata({ params, searchParams }: PageProps): Pro
   if (!category) {
     return { title: 'Category Not Found', robots: { index: false, follow: false } };
   }
-  const title = `${category.name} Furniture & Decor`;
-  const description = cleanDescription(category.description || `Explore ${category.name} in Casaio's curated home collections.`);
+  const title = `Shop ${category.name} for the Home`;
+  const description = descriptionOrFallback(
+    category.description,
+    `Explore ${category.name} in Casaio's curated home collections.`,
+  );
   return createPageMetadata({
     title,
     description,
@@ -101,6 +104,10 @@ export default async function CategoryPage({ params, searchParams }: PageProps) 
   }
 
   if (!category) notFound();
+  const categoryDescription = descriptionOrFallback(
+    category.description,
+    `Explore ${category.name} in Casaio's curated home collections.`,
+  );
 
   const sortBy = (SORT_OPTIONS.find((o) => o.value === sort)?.value ?? 'featured') as SortValue;
 
@@ -133,9 +140,7 @@ export default async function CategoryPage({ params, searchParams }: PageProps) 
             <h1 className="font-serif text-3xl sm:text-4xl font-bold text-zinc-950">
               {category.name}
             </h1>
-            {category.description && (
-              <p className="text-sm text-zinc-500 mt-2 max-w-xl">{category.description}</p>
-            )}
+            <p className="text-sm text-zinc-500 mt-2 max-w-xl">{categoryDescription}</p>
           </div>
 
           {/* Sort control */}

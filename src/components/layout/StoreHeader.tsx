@@ -53,11 +53,8 @@ export const StoreHeader: React.FC = () => {
 
   const navCategories = [
     { name: 'All Products', href: '/products' },
-    { name: 'Living Room', href: '/categories/living-room' },
-    { name: 'Lighting', href: '/categories/lighting' },
-    { name: 'Decor & Accents', href: '/categories/decor' },
-    { name: 'Kitchen & Dining', href: '/categories/kitchen' },
-    { name: 'Bedroom', href: '/categories/bedroom' },
+    { name: 'Categories', href: '/categories' },
+    { name: 'New Arrivals', href: '/products?sort=newest' },
   ];
 
   const handleSearchSubmit = (e: React.FormEvent) => {

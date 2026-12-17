@@ -25,6 +25,16 @@ export function cleanDescription(value: string, maxLength = 160) {
     : normalized;
 }
 
+export function isSubstantiveDescription(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const normalized = value.replace(/\s+/g, ' ').trim();
+  return normalized.length >= 24 && normalized.split(' ').length >= 4;
+}
+
+export function descriptionOrFallback(value: unknown, fallback: string, maxLength = 160) {
+  return cleanDescription(isSubstantiveDescription(value) ? value : fallback, maxLength);
+}
+
 export function createPageMetadata({
   title,
   description,

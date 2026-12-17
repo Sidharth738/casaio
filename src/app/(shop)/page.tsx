@@ -93,7 +93,7 @@ export default async function HomePage() {
             <div className="lg:col-span-7 space-y-6">
               <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/80 border border-zinc-200 text-xs font-medium text-zinc-800 shadow-2xs">
                 <Sparkles className="w-3.5 h-3.5 text-orange-600" />
-                <span>Modern Dropshipping Elevated &bull; Fall/Winter 2026</span>
+                <span>Curated Home Decor, Furniture &amp; Lighting</span>
               </div>
 
               <h1 className="font-serif text-4xl sm:text-5xl lg:text-6xl font-bold tracking-tight text-zinc-950 leading-[1.1]">
@@ -101,7 +101,7 @@ export default async function HomePage() {
               </h1>
 
               <p className="text-base sm:text-lg text-zinc-600 max-w-xl leading-relaxed">
-                Casaio connects homeowners with artisan workshops and suppliers. Browse our collection and place prepaid orders for delivery within India. Review the shipping charge and INR order total at checkout.
+                Discover curated home decor, furniture, decorative lighting, and artisan accents on Casaio. Shop online across India with INR pricing and shipping charges shown at checkout.
               </p>
 
               <div className="flex flex-wrap items-center gap-4 pt-2">
@@ -225,8 +225,8 @@ export default async function HomePage() {
                 <TrendingUp className="w-3.5 h-3.5" />
                 <span>Trending Drops</span>
               </div>
-              <h2 className="font-serif text-3xl font-bold text-zinc-950 mt-1">Curator&apos;s Fall Edit</h2>
-              <p className="text-xs text-zinc-500 mt-1">Handpicked furnishings from our top-rated vendor ateliers.</p>
+              <h2 className="font-serif text-3xl font-bold text-zinc-950 mt-1">Curator&apos;s Home Edit</h2>
+              <p className="text-xs text-zinc-500 mt-1">A selection of furnishings and lighting from Casaio sellers.</p>
             </div>
             <Link
               href="/products"

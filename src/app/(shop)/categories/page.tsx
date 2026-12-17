@@ -7,7 +7,7 @@ import { getPublicCategories } from '@/lib/firebase/server-catalog';
 import type { Category } from '@/types';
 import { Layers } from 'lucide-react';
 import { getRenderableImageUrl } from '@/lib/utils';
-import { createPageMetadata } from '@/lib/seo';
+import { createPageMetadata, descriptionOrFallback } from '@/lib/seo';
 
 export const metadata: Metadata = createPageMetadata({
   title: 'Shop Home Furniture & Decor Categories',
@@ -65,9 +65,9 @@ async function CategoriesGrid() {
             <h2 className="font-serif text-lg font-bold text-white group-hover:text-orange-200 transition-colors leading-snug">
               {cat.name}
             </h2>
-            {cat.description && (
-              <p className="text-[11px] text-zinc-300 mt-1 line-clamp-1">{cat.description}</p>
-            )}
+            <p className="text-[11px] text-zinc-300 mt-1 line-clamp-1">
+              {descriptionOrFallback(cat.description, `Explore ${cat.name} at Casaio.`, 120)}
+            </p>
           </div>
         </Link>
       ))}
