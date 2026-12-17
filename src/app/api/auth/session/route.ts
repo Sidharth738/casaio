@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
+import type { Transaction } from 'firebase-admin/firestore';
 import { getPolicyAcceptanceDocumentId } from '@/lib/auth/policy-acceptance';
 import {
   buildCurrentPolicyAcceptanceMirror,
@@ -38,7 +39,7 @@ export async function POST(request: NextRequest) {
     // sign-ins must not overwrite a profile created by another request.
     const userDocRef = adminDb.collection('users').doc(uid);
     const acceptanceRef = adminDb.collection('policyAcceptances').doc(getPolicyAcceptanceDocumentId(uid));
-    const { role, hasCurrentAcceptance } = await adminDb.runTransaction(async (transaction) => {
+    const { role, hasCurrentAcceptance } = await adminDb.runTransaction(async (transaction: Transaction) => {
       const [userDoc, acceptanceDoc] = await Promise.all([
         transaction.get(userDocRef),
         transaction.get(acceptanceRef),

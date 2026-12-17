@@ -2,7 +2,7 @@ import 'server-only';
 
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
-import type { DocumentReference, DocumentSnapshot, Firestore, QuerySnapshot } from 'firebase-admin/firestore';
+import type { DocumentReference, DocumentSnapshot, Firestore, QuerySnapshot, Transaction } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebase/admin';
 import { getActivePaymentAttemptRef, getCheckoutCoordinationRef } from '@/lib/payment/attempts';
 import { buildCancellationInventoryUpdates } from '@/lib/orders/cancellation-inventory';
@@ -146,7 +146,7 @@ export async function recordRefundReconciliationAction(
   const orderRef = db.collection('orders').doc(orderId);
   const attemptRef = getRefundAttemptRef(db, orderId, attemptId);
   const auditRef = getRefundReconciliationAuditRef(db, orderId, audit.actorUid, audit.actionId);
-  return db.runTransaction(async (transaction) => {
+  return db.runTransaction(async (transaction: Transaction) => {
     const [orderSnapshot, attemptSnapshot, auditSnapshot] = await Promise.all([
       transaction.get(orderRef), transaction.get(attemptRef), transaction.get(auditRef),
     ]);
@@ -191,7 +191,7 @@ export async function reserveCancellationRefundAttempt(
   const orderRef = db.collection('orders').doc(orderId);
   const attemptsCollection = orderRef.collection('refundAttempts');
   const newAttemptRef = attemptsCollection.doc();
-  return db.runTransaction(async (transaction) => {
+  return db.runTransaction(async (transaction: Transaction) => {
     const orderSnapshot = await transaction.get(orderRef);
     if (!orderSnapshot.exists) return { kind: 'not_found' as const };
     const order = orderSnapshot.data() as Record<string, unknown> | undefined;
@@ -273,7 +273,7 @@ export async function markRefundReconciliationRequired(
 ) {
   const orderRef = db.collection('orders').doc(orderId);
   const attemptRef = getRefundAttemptRef(db, orderId, attemptId);
-  return db.runTransaction(async (transaction) => {
+  return db.runTransaction(async (transaction: Transaction) => {
     const [orderSnapshot, attemptSnapshot] = await Promise.all([
       transaction.get(orderRef), transaction.get(attemptRef),
     ]);
@@ -310,7 +310,7 @@ export async function transitionRefundAttempt(
     ? getRefundReconciliationAuditRef(db, orderId, operatorAudit.actorUid, operatorAudit.actionId)
     : null;
   const webhookEventRef = webhookClaim ? getRazorpayWebhookInboxRef(db, webhookClaim.eventKey) : null;
-  return db.runTransaction(async (transaction) => {
+  return db.runTransaction(async (transaction: Transaction) => {
     const [orderSnapshot, attemptSnapshot, auditSnapshot, webhookSnapshot] = await Promise.all([
       transaction.get(orderRef),
       transaction.get(attemptRef),

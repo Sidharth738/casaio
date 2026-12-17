@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebase/admin';
+import type { Transaction } from 'firebase-admin/firestore';
 import type { FulfillmentStatus, OrderItem } from '@/types';
 import { requireServerRole } from '@/lib/firebase/server-auth';
 import {
@@ -76,7 +77,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ord
     const orderRef = adminDb.collection('orders').doc(orderId);
     const fulfillmentEventRef = orderRef.collection('fulfillmentHistory').doc(randomUUID());
     const now = new Date().toISOString();
-    const result = await adminDb.runTransaction(async (transaction) => {
+    // Use a Firestore transaction to prevent lost updates when multiple vendors
+    // update line items on the same order concurrently.
+    const result = await adminDb.runTransaction(async (transaction: Transaction) => {
       const snap = await transaction.get(orderRef);
       if (!snap.exists) throw Object.assign(new Error('Order not found'), { statusCode: 404 });
       const orderData = snap.data();

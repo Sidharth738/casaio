@@ -2,6 +2,9 @@ import type { NextConfig } from 'next';
 import { PRODUCT_IMAGE_REMOTE_HOSTS } from './src/lib/products/image-source';
 
 const nextConfig: NextConfig = {
+  experimental: {
+    agentUpgrade: 'security',
+  },
   // Keep framework tooling out of the customer-facing storefront preview.
   // Build and runtime errors are still surfaced by Next.js when they occur.
   devIndicators: false,
