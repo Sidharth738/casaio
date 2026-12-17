@@ -11,12 +11,27 @@ import { ReviewsSection } from '@/components/review/ReviewsSection';
 import { getActiveProductBySlug, getPublicCategoryBySlug, getRelatedPublicProducts } from '@/lib/firebase/server-catalog';
 import type { Category, Product } from '@/types';
 import { JsonLd } from '@/components/seo/JsonLd';
-import { absoluteUrl, cleanDescription, createPageMetadata } from '@/lib/seo';
+import {
+  absoluteUrl,
+  createPageMetadata,
+  descriptionOrFallback,
+  isSubstantiveDescription,
+} from '@/lib/seo';
 import { BASE_CURRENCY } from '@/lib/currency';
 import { getSafeProductImageSource } from '@/lib/products/image-source';
 
 interface ProductPageProps {
   params: Promise<{ slug: string }>;
+}
+
+function getProductSearchDescription(product: Product, maxLength = 160) {
+  const sellerDescription = [product.shortDescription, product.description]
+    .find(isSubstantiveDescription);
+  return descriptionOrFallback(
+    sellerDescription,
+    `Explore ${product.title} by ${product.sellerStoreName} on Casaio. Review product details, price, availability, and delivery information for India.`,
+    maxLength,
+  );
 }
 
 export async function generateMetadata({ params }: ProductPageProps): Promise<Metadata> {
@@ -37,7 +52,7 @@ export async function generateMetadata({ params }: ProductPageProps): Promise<Me
 
   const primaryImage = product.images.find((img) => img.isPrimary) ?? product.images[0];
   const primaryImageSource = getSafeProductImageSource(primaryImage?.url, product.id);
-  const description = cleanDescription(product.shortDescription || product.description || product.title);
+  const description = getProductSearchDescription(product);
   return createPageMetadata({
     title: product.title,
     description,
@@ -64,6 +79,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
   if (!product) {
     notFound();
   }
+  const productDescription = getProductSearchDescription(product, 500);
 
   let relatedProducts: Product[] = [];
   let category: Category | null = null;
@@ -81,7 +97,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
           '@context': 'https://schema.org',
           '@type': 'Product',
           name: product.title,
-          description: cleanDescription(product.description || product.title, 500),
+          description: productDescription,
           image: product.images
             .filter((image) => image.url && image.mediaType !== 'video')
             .map((image) => getSafeProductImageSource(image.url, product.id))
@@ -197,7 +213,7 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
             )}
 
             {/* Short overview */}
-            {product.shortDescription && (
+            {isSubstantiveDescription(product.shortDescription) && (
               <p className="text-sm text-zinc-600 leading-relaxed">
                 {product.shortDescription}
               </p>
@@ -249,16 +265,18 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
         </div>
 
         {/* Detailed Description & Craftsmanship Section */}
-        <section className="mt-16 sm:mt-24 pt-12 border-t border-zinc-200/80">
-          <div className="max-w-3xl space-y-6">
-            <h2 className="font-serif text-2xl font-bold text-zinc-950">
-              The Story & Craftsmanship
-            </h2>
-            <div className="prose prose-zinc max-w-none text-sm text-zinc-700 leading-relaxed whitespace-pre-line">
-              {product.description}
+        {isSubstantiveDescription(product.description) && (
+          <section className="mt-16 sm:mt-24 pt-12 border-t border-zinc-200/80">
+            <div className="max-w-3xl space-y-6">
+              <h2 className="font-serif text-2xl font-bold text-zinc-950">
+                The Story & Craftsmanship
+              </h2>
+              <div className="prose prose-zinc max-w-none text-sm text-zinc-700 leading-relaxed whitespace-pre-line">
+                {product.description}
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* Seller information */}
         <section className="mt-12">

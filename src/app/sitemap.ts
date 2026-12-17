@@ -30,6 +30,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: absoluteUrl('/contact'), changeFrequency: 'yearly', priority: 0.4 },
     { url: absoluteUrl('/shipping-policy'), changeFrequency: 'yearly', priority: 0.4 },
     { url: absoluteUrl('/returns-refunds'), changeFrequency: 'yearly', priority: 0.4 },
+    { url: absoluteUrl('/privacy'), changeFrequency: 'yearly', priority: 0.3 },
+    { url: absoluteUrl('/terms'), changeFrequency: 'yearly', priority: 0.3 },
   ];
 
   // Firebase is not available in the build container. Static routes remain
