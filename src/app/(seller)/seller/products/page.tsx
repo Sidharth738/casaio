@@ -219,7 +219,7 @@ export default function SellerProductsPage() {
                       <td className="py-4 px-4 sm:px-6">
                         <div className="flex items-center gap-3">
                           <div className="relative w-12 h-12 rounded-lg bg-zinc-100 overflow-hidden shrink-0 border border-zinc-200">
-                            <SafeProductImage src={thumb} alt={p.title} sizes="48px" fallbackIconClassName="w-4 h-4" />
+                            <SafeProductImage productId={p.id} src={thumb} alt={p.title} sizes="48px" fallbackIconClassName="w-4 h-4" />
                           </div>
                           <div className="min-w-0 max-w-xs">
                             <Link

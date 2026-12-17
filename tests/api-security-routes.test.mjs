@@ -26,9 +26,11 @@ let currentUser;
 let products;
 let fetchCalls;
 
-function mediaRequest(fileId, session = 'session') {
+function mediaRequest(fileId, session = 'session', productId) {
+  const searchParams = new URLSearchParams(fileId ? { fileId } : {});
+  if (productId) searchParams.set('productId', productId);
   return {
-    nextUrl: { searchParams: new URLSearchParams(fileId ? { fileId } : {}) },
+    nextUrl: { searchParams },
     cookies: { get: (name) => name === 'casaio_session' && session ? { value: session } : undefined },
   };
 }
@@ -51,8 +53,8 @@ beforeEach(() => {
   mock.restoreAll();
   currentUser = null;
   products = [
-    { sellerId: 'seller-one', status: 'draft', images: [{ path: 'linked-seller-media' }] },
-    { sellerId: 'seller-two', status: 'active', images: [{ path: 'linked-other-media' }] },
+    { id: 'draft-product', sellerId: 'seller-one', status: 'draft', images: [{ path: 'linked-seller-media' }] },
+    { id: 'active-product', sellerId: 'seller-two', status: 'active', images: [{ path: 'linked-other-media' }] },
   ];
   fetchCalls = [];
   process.env.TELEGRAM_BOT_TOKEN = 'test-token';
@@ -68,12 +70,23 @@ beforeEach(() => {
       }) }) })
     : ({
     doc: (id) => ({
-      get: async () => ({
-        exists: Boolean(currentUser),
-        data: () => name === 'users' ? currentUser : { ...currentUser, uid: id },
-      }),
+      get: async () => {
+        if (name === 'products') {
+          const product = products.find((item) => item.id === id);
+          return { exists: Boolean(product), data: () => product };
+        }
+        return {
+          exists: Boolean(currentUser),
+          data: () => name === 'users' ? currentUser : { ...currentUser, uid: id },
+        };
+      },
     }),
-    where: () => ({ get: async () => ({ docs: products.filter((product) => !currentUser || currentUser.role === 'admin' || product.sellerId === currentUser.uid).map((data) => ({ data: () => data })) }) }),
+    where: (field, _operator, value) => ({ get: async () => ({
+      docs: products
+        .filter((product) => product[field] === value)
+        .filter((product) => !currentUser || currentUser.role === 'admin' || product.sellerId === currentUser.uid)
+        .map((data) => ({ data: () => data })),
+    }) }),
     get: async () => ({ docs: products.map((data) => ({ data: () => data })) }),
   }));
   mock.method(globalThis, 'fetch', async (...args) => {
@@ -90,6 +103,7 @@ test('Telegram media rejects anonymous, cross-seller, arbitrary, and malformed a
   assert.equal((await mediaGet(mediaRequest('linked-seller-media'))).status, 404);
   assert.equal((await mediaGet(mediaRequest('unlinked-id'))).status, 404);
   assert.equal((await mediaGet(mediaRequest('../secret'))).status, 404);
+  assert.equal((await mediaGet(mediaRequest('linked-other-media', null, '../active-product'))).status, 404);
   assert.equal(fetchCalls.length, 0);
 });
 
@@ -98,11 +112,23 @@ test('Telegram media allows linked seller/admin media with private caching', asy
   let response = await mediaGet(mediaRequest('linked-seller-media'));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.equal((await mediaGet(mediaRequest('linked-seller-media', 'session', 'draft-product'))).status, 200);
 
   currentUser = { uid: 'admin-one', role: 'admin', status: 'active' };
   response = await mediaGet(mediaRequest('linked-other-media'));
   assert.equal(response.status, 200);
   assert.equal((await mediaGet(mediaRequest('arbitrary-id'))).status, 404);
+});
+
+test('Telegram media allows anonymous access only for images on active products', async () => {
+  const response = await mediaGet(mediaRequest('linked-other-media', null, 'active-product'));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'public, max-age=3600, s-maxage=3600');
+  assert.equal(fetchCalls.length, 2);
+
+  assert.equal((await mediaGet(mediaRequest('linked-seller-media', null, 'draft-product'))).status, 404);
+  assert.equal((await mediaGet(mediaRequest('linked-seller-media', null, 'active-product'))).status, 404);
+  assert.equal(fetchCalls.length, 2);
 });
 
 test('upload and contact reject requests before outbound side effects', async () => {

@@ -360,7 +360,7 @@ export const ProductForm: React.FC<ProductFormProps> = ({
                   preload="metadata"
                 />
               ) : (
-                <SafeProductImage src={img.url} alt={img.altText || 'Thumbnail'} sizes="150px" />
+                <SafeProductImage productId={initialProduct?.id} src={img.url} alt={img.altText || 'Thumbnail'} sizes="150px" />
               )}
 
               <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">

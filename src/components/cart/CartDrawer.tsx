@@ -79,7 +79,7 @@ export function CartDrawer() {
                   <div key={key} className="pt-4 first:pt-0 flex gap-4">
                     {/* Thumbnail */}
                     <div className="relative w-20 h-20 rounded-lg overflow-hidden bg-zinc-100 shrink-0 border border-zinc-200/80">
-                      <SafeProductImage src={item.imageUrl} alt={item.title} sizes="80px" fallbackIconClassName="w-6 h-6" />
+                      <SafeProductImage productId={item.productId} src={item.imageUrl} alt={item.title} sizes="80px" fallbackIconClassName="w-6 h-6" />
                     </div>
 
                     {/* Info & Controls */}
