@@ -7,6 +7,7 @@ import { adminDb } from '@/lib/firebase/admin';
 import { getRazorpayConfiguration } from '@/lib/payment/razorpay-config';
 import { RazorpayConfigurationError } from '@/lib/payment/razorpay-config-core';
 import type { RefundAttempt } from '@/types/order';
+import { financeApproverMatches } from '@/lib/refunds/manual-refunds';
 import {
   getRefundAttemptRef,
   isRefundAttempt,
@@ -159,6 +160,7 @@ export async function GET(request: NextRequest) {
       if (!orderSnapshot.exists) return NextResponse.json({ error: 'Reconciliation case not found' }, { status: 404 });
       const order = orderSnapshot.data() || {};
       return NextResponse.json({
+        financeActionAuthorized: financeApproverMatches(admin.uid),
         case: {
           orderId,
           orderNumber: order.orderNumber,
@@ -200,6 +202,7 @@ export async function GET(request: NextRequest) {
         };
       }));
       return NextResponse.json({
+        financeActionAuthorized: financeApproverMatches(admin.uid),
         refunds: cases.filter((item): item is ReconciliationCase => item !== null),
       }, { headers: { 'Cache-Control': 'no-store' } });
     }
@@ -210,6 +213,7 @@ export async function GET(request: NextRequest) {
       .get();
 
     return NextResponse.json({
+      financeActionAuthorized: financeApproverMatches(admin.uid),
       cases: snapshot.docs.map((document: QueryDocumentSnapshot) => {
         const order = document.data();
         return {
@@ -249,6 +253,12 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const admin = await requireServerRole(request, ['admin']);
   if (!admin) return NextResponse.json({ error: 'Admin authorization required' }, { status: 403 });
+  if (!process.env.CASAIO_FINANCE_APPROVER_UID) {
+    return NextResponse.json({ error: 'Finance approver is not configured' }, { status: 503 });
+  }
+  if (!financeApproverMatches(admin.uid)) {
+    return NextResponse.json({ error: 'Finance approver authorization required' }, { status: 403 });
+  }
 
   const correlationId = randomUUID();
   let body: { orderId?: unknown; attemptId?: unknown };

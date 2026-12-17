@@ -6,6 +6,8 @@ import type { Firestore } from 'firebase/firestore';
 import { UserProfile, UserRole } from '@/types/user';
 import { getVerificationDeliveryMessage, type VerificationDelivery } from '@/lib/auth/verification-delivery';
 import { createProfileBootstrapLoader, getProfileFailureCategory } from '@/lib/auth/profile-bootstrap';
+import { persistPolicyAcceptance } from '@/lib/auth/policy-acceptance-client';
+import { assertPolicyAcknowledged, type PolicyAcceptanceMethod } from '@/lib/auth/policy-acceptance';
 
 interface AuthContextType {
   user: UserProfile | null;
@@ -13,9 +15,12 @@ interface AuthContextType {
   role: UserRole;
   isLoading: boolean;
   isAuthenticated: boolean;
+  policyAcceptanceRequired: boolean;
   loginWithEmail: (email: string, pass: string) => Promise<UserRole>;
-  registerWithEmail: (email: string, pass: string, name: string) => Promise<{ verificationDelivery: VerificationDelivery; profileSaved: boolean }>;
+  registerWithEmail: (email: string, pass: string, name: string, policiesAcknowledged: boolean) => Promise<{ verificationDelivery: VerificationDelivery; profileSaved: boolean }>;
   loginWithGoogle: () => Promise<UserRole>;
+  registerWithGoogle: (policiesAcknowledged: boolean) => Promise<UserRole>;
+  completePolicyAcceptance: (policiesAcknowledged: boolean) => Promise<UserRole>;
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   resendVerificationEmail: (email: string, password: string) => Promise<VerificationDelivery>;
@@ -80,6 +85,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<UserProfile | null>(null);
   const [role, setRole] = useState<UserRole>('customer');
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [policyAcceptanceRequired, setPolicyAcceptanceRequired] = useState(false);
   const authOperationInProgress = useRef(false);
 
   const logProfileBootstrapFailure = useCallback((stage: 'session' | 'profile', error: unknown) => {
@@ -114,7 +120,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const establishSession = useCallback(async (fbUser: User) => {
     try {
       await syncServerSession(fbUser);
+      setPolicyAcceptanceRequired(false);
     } catch (error) {
+      if ((error as { code?: string })?.code === 'auth/policy-acceptance-required') {
+        setUser(null);
+        setFirebaseUser(fbUser);
+        setRole('customer');
+        setPolicyAcceptanceRequired(true);
+        throw error;
+      }
       setUser(null);
       setFirebaseUser(null);
       setRole('customer');
@@ -157,7 +171,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await establishSession(fbUser);
       } catch (error) {
         logProfileBootstrapFailure('session', error);
-        if ((error as { code?: string })?.code === 'auth/email-not-verified') throw error;
+        const code = (error as { code?: string })?.code;
+        if (code === 'auth/email-not-verified' || code === 'auth/policy-acceptance-required') throw error;
         throw Object.assign(new Error('Could not establish a secure session.'), {
           code: 'auth/session-creation-failed',
           failureCategory: getProfileFailureCategory(error, 'session-failed'),
@@ -195,12 +210,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const profile = await loadAuthenticatedProfile(fbUser);
           setUser(profile);
           setRole(profile.role);
-        } catch {
+          setPolicyAcceptanceRequired(false);
+        } catch (error) {
+          if ((error as { code?: string })?.code === 'auth/policy-acceptance-required') {
+            setUser(null);
+            setFirebaseUser(fbUser);
+            setRole('customer');
+            setPolicyAcceptanceRequired(true);
+            setIsLoading(false);
+            return;
+          }
           // Keep authentication failures out of the Next error overlay. Only a
           // safe category is logged by the bootstrap callbacks above.
           setUser(null);
           setFirebaseUser(null);
           setRole('customer');
+          setPolicyAcceptanceRequired(false);
           try {
             await authApi.signOut(auth);
             await syncServerSession(null);
@@ -212,6 +237,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setFirebaseUser(null);
         setUser(null);
         setRole('customer');
+        setPolicyAcceptanceRequired(false);
       }
       setIsLoading(false);
       });
@@ -226,6 +252,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithEmail = async (email: string, pass: string) => {
     const { authApi, auth } = await getFirebaseServices();
     setIsLoading(true);
+    setPolicyAcceptanceRequired(false);
     authOperationInProgress.current = true;
     try {
       const cred = await authApi.signInWithEmailAndPassword(auth, email, pass);
@@ -238,9 +265,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser(profile);
           setFirebaseUser(cred.user);
           setRole('admin');
+          setPolicyAcceptanceRequired(false);
           return 'admin';
         } catch (cause) {
           const code = (cause as { code?: string })?.code;
+          if (code === 'auth/policy-acceptance-required') {
+            setUser(null);
+            setFirebaseUser(cred.user);
+            setRole('customer');
+            setPolicyAcceptanceRequired(true);
+            throw cause;
+          }
           await authApi.signOut(auth);
           try { await syncServerSession(null); } catch (clearError) {
             console.error('Unable to clear rejected login session:', clearError);
@@ -269,6 +304,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         profile = await loadAuthenticatedProfile(cred.user);
       } catch (cause) {
+        if ((cause as { code?: string })?.code === 'auth/policy-acceptance-required') {
+          setUser(null);
+          setFirebaseUser(cred.user);
+          setRole('customer');
+          setPolicyAcceptanceRequired(true);
+          throw cause;
+        }
         await authApi.signOut(auth).catch(() => undefined);
         await syncServerSession(null).catch((error: unknown) => logProfileBootstrapFailure('session', error));
         const sessionFailure = (cause as { code?: string })?.code === 'auth/session-creation-failed';
@@ -280,6 +322,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setUser(profile);
       setRole(profile.role);
+      setPolicyAcceptanceRequired(false);
       return profile.role;
     } finally {
       authOperationInProgress.current = false;
@@ -290,14 +333,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const registerWithEmail = async (
     email: string,
     pass: string,
-    displayName: string
+    displayName: string,
+    policiesAcknowledged: boolean,
   ): Promise<{ verificationDelivery: VerificationDelivery; profileSaved: boolean }> => {
+    assertPolicyAcknowledged(policiesAcknowledged);
     const { authApi, auth } = await getFirebaseServices();
     setIsLoading(true);
     authOperationInProgress.current = true;
     try {
       // This is the only step that determines whether registration itself failed.
       const cred = await authApi.createUserWithEmailAndPassword(auth, email, pass);
+
+      // Acceptance is recorded only after Firebase has successfully created the account.
+      try {
+        await persistPolicyAcceptance(await cred.user.getIdToken(), 'email_password');
+      } catch (error) {
+        await authApi.signOut(auth).catch(() => undefined);
+        await syncServerSession(null).catch((sessionError: unknown) => logProfileBootstrapFailure('session', sessionError));
+        setUser(null);
+        setFirebaseUser(null);
+        setRole('customer');
+        throw error;
+      }
 
       // Follow-up operations can fail after Firebase has permanently created the account.
       // Report those outcomes separately so the UI never suggests the account is absent.
@@ -334,17 +391,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginWithGoogle = async () => {
+  const authenticateWithGoogle = async (acceptanceMethod?: PolicyAcceptanceMethod) => {
     const { authApi, auth } = await getFirebaseServices();
     setIsLoading(true);
+    if (!acceptanceMethod) setPolicyAcceptanceRequired(false);
     authOperationInProgress.current = true;
     try {
       const provider = new authApi.GoogleAuthProvider();
       const cred = await authApi.signInWithPopup(auth, provider);
+      if (acceptanceMethod) {
+        try {
+          await persistPolicyAcceptance(await cred.user.getIdToken(), acceptanceMethod);
+        } catch (cause) {
+          await authApi.signOut(auth).catch(() => undefined);
+          await syncServerSession(null).catch((error: unknown) => logProfileBootstrapFailure('session', error));
+          setUser(null);
+          setFirebaseUser(null);
+          setRole('customer');
+          throw Object.assign(new Error('Your Google account was created, but we could not save the policy acknowledgement. Sign in with this account, then review both policies and acknowledge them to complete setup.'), {
+            code: 'auth/policy-acceptance-save-failed',
+            cause,
+          });
+        }
+      }
+
       let profile: UserProfile;
       try {
         profile = await loadAuthenticatedProfile(cred.user);
       } catch (cause) {
+        if ((cause as { code?: string })?.code === 'auth/policy-acceptance-required') {
+          setUser(null);
+          setFirebaseUser(cred.user);
+          setRole('customer');
+          setPolicyAcceptanceRequired(true);
+          throw cause;
+        }
         await authApi.signOut(auth).catch(() => undefined);
         await syncServerSession(null).catch((error: unknown) => logProfileBootstrapFailure('session', error));
         const sessionFailure = (cause as { code?: string })?.code === 'auth/session-creation-failed';
@@ -355,9 +436,59 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error.cause = getProfileFailureCategory(cause, 'profile-failed');
         throw error;
       }
+
       setUser(profile);
       setRole(profile.role);
+      setPolicyAcceptanceRequired(false);
       return profile.role;
+    } finally {
+      authOperationInProgress.current = false;
+      setIsLoading(false);
+    }
+  };
+
+  const loginWithGoogle = () => authenticateWithGoogle();
+
+  const registerWithGoogle = (policiesAcknowledged: boolean) => {
+    assertPolicyAcknowledged(policiesAcknowledged);
+    return authenticateWithGoogle('google');
+  };
+
+  const completePolicyAcceptance = async (policiesAcknowledged: boolean): Promise<UserRole> => {
+    assertPolicyAcknowledged(policiesAcknowledged);
+    const { auth } = await getFirebaseServices();
+    const pendingUser = firebaseUser || auth.currentUser;
+    if (!pendingUser) {
+      throw Object.assign(new Error('Sign in again to complete policy acknowledgement.'), {
+        code: 'auth/policy-recovery-session-missing',
+      });
+    }
+
+    setIsLoading(true);
+    authOperationInProgress.current = true;
+    try {
+      const tokenResult = await pendingUser.getIdTokenResult();
+      const firebaseClaims = tokenResult.claims.firebase as { sign_in_provider?: string } | undefined;
+      const provider = firebaseClaims?.sign_in_provider;
+      const method: PolicyAcceptanceMethod | null = provider === 'google.com'
+        ? 'google'
+        : provider === 'password'
+          ? 'email_password'
+          : null;
+      if (!method) {
+        throw new Error('This sign-in method cannot complete policy acknowledgement. Please contact Casaio.');
+      }
+
+      await persistPolicyAcceptance(await pendingUser.getIdToken(), method);
+      const profile = await loadAuthenticatedProfile(pendingUser);
+      setFirebaseUser(pendingUser);
+      setUser(profile);
+      setRole(profile.role);
+      setPolicyAcceptanceRequired(false);
+      return profile.role;
+    } catch (error) {
+      setPolicyAcceptanceRequired(true);
+      throw error;
     } finally {
       authOperationInProgress.current = false;
       setIsLoading(false);
@@ -372,6 +503,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(null);
       setFirebaseUser(null);
       setRole('customer');
+      setPolicyAcceptanceRequired(false);
       // A regional preference belongs to the signed-in session. Clear it so
       // the next signed-out visitor starts with Casaio's default USD display.
       if (typeof window !== 'undefined') {
@@ -426,9 +558,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         role,
         isLoading,
         isAuthenticated: !!user,
+        policyAcceptanceRequired,
         loginWithEmail,
         registerWithEmail,
         loginWithGoogle,
+        registerWithGoogle,
+        completePolicyAcceptance,
         logout,
         resetPassword,
         resendVerificationEmail,

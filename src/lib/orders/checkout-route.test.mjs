@@ -1,8 +1,22 @@
 import test, { mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import Module from 'node:module';
+import { resolve } from 'node:path';
+import { FieldValue } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
-import { POST } from '@/app/api/orders/create/route';
+import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
+import { validatePurchasableProduct, validateShippingAddress } from './checkout-validation.js';
+import { createShippingAddressFingerprint, createShippingCartFingerprint, createShippingQuoteContextId } from '../shipping/quote-integrity.js';
+import { createPickupMappingRateSnapshot } from '../shipments/pickup-mapping.js';
+
+const originalResolveFilename = Module._resolveFilename;
+Module._resolveFilename = function (request, ...args) {
+  if (request === 'server-only') return resolve(process.cwd(), 'node_modules/next/dist/compiled/server-only/empty.js');
+  return originalResolveFilename.call(this, request, ...args);
+};
+const { POST } = await import('@/app/api/orders/create/route');
+Module._resolveFilename = originalResolveFilename;
 
 beforeEach(() => {
   mock.restoreAll();
@@ -13,17 +27,18 @@ function createMockRequest(body, sessionCookie = 'valid-customer-session') {
     cookies: {
       get: (name) => (name === 'casaio_session' && sessionCookie ? { value: sessionCookie } : undefined),
     },
-    json: async () => body,
+    json: async () => ({ termsAcknowledged: true, ...body }),
   };
 }
 
 const validShippingAddress = {
+  id: 'address-1',
   fullName: 'Aarav Patel',
   phoneNumber: '+91 9876543210',
   addressLine1: '42 Lotus Boulevard',
-  city: 'Mumbai',
-  state: 'Maharashtra',
-  postalCode: '400001',
+  city: 'Jaipur',
+  state: 'Rajasthan',
+  postalCode: '302001',
   country: 'India',
 };
 
@@ -33,10 +48,18 @@ const validCustomerDetails = {
   phone: '+91 9876543210',
 };
 
-function setupCouponCheckout(coupon, { productStock = 10, transactionProductStock = productStock, customerId = 'user-101', legacyOrders = [] } = {}) {
+function setupCouponCheckout(coupon, { productStock = 10, transactionProductStock = productStock, customerId = 'user-101', legacyOrders = [], privatePackageDimensions = { weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 4 }, privatePackageDetailsUpdatedAt = '2026-12-01T00:00:00.000Z', publicPackageDimensions, requiresAcknowledgement = false } = {}) {
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: customerId, email: 'aarav@example.com' }));
   const documents = new Map([
     [`users/${customerId}`, { role: 'customer', status: 'active' }],
+    ['users/seller-1', { role: 'seller', status: 'active' }],
+    ['sellers/seller-1', { status: 'approved' }],
+    ['supplierPickupMappings/seller-1', {
+      id: 'seller-1', supplierId: 'seller-1', status: 'active', configurationVersion: 1,
+      pickupLocationId: 'pickup-1', pickupLocationName: 'Seller Pickup', shiprocketVerifiedAt: '2026-12-01T00:00:00.000Z',
+      addressSnapshot: { name: 'Seller One', email: 'seller@example.com', phone: '9876543210', address: '1 Seller Road', city: 'Jaipur', state: 'Rajasthan', country: 'India', postalCode: '302001' },
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }],
     ['products/coupon-test-product', {
       title: 'Coupon Test Product',
       slug: 'coupon-test-product',
@@ -47,6 +70,17 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
       sellerId: 'seller-1',
       sellerStoreName: 'Seller One',
       images: [],
+      ...(publicPackageDimensions ? { packageDimensions: publicPackageDimensions } : {}),
+    }],
+    ['productPrivate/coupon-test-product', {
+      ...(privatePackageDimensions ? { packageDimensions: privatePackageDimensions } : {}),
+      ...(privatePackageDimensions ? { packageDetailsUpdatedAt: privatePackageDetailsUpdatedAt } : {}),
+    }],
+    ['packagingProfiles/small', {
+      profileId: 'small', displayName: 'Small', configurationVersion: 1,
+      lengthCm: 10, widthCm: 8, heightCm: 4, tareWeightKg: 0.1,
+      maxSupportedGrossWeightKg: 2, isActive: true,
+      createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
     }],
     ...(coupon ? [['coupons/coupon-1', coupon]] : []),
     ...legacyOrders.map(({ id, data }) => [`orders/${id}`, { customerId, ...data }]),
@@ -65,7 +99,9 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
     collection: (nestedName) => ({ doc: (nestedId) => makeRef(`${collectionName}/${id}/${nestedName}`, nestedId) }),
   });
 
-  mock.method(adminDb, 'collection', (collectionName) => ({
+  mock.method(adminDb, 'collection', (collectionName) => collectionName === 'policyAcceptances'
+    ? currentPolicyAcceptanceCollection()
+    : ({
     doc: (id) => makeRef(collectionName, id ?? `order-${++orderCounter}`),
     get: async () => ({
       docs: [...documents.entries()]
@@ -97,7 +133,7 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
       get: async () => ({ docs: [] }),
     }),
     add: async (data) => ({ id: `notification-${Date.now()}`, data }),
-  }));
+    }));
 
   mock.method(adminDb, 'runTransaction', async (callback) => {
     const run = transactionQueue.then(async () => {
@@ -127,11 +163,12 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
           return { exists: Boolean(data), data: () => data };
         },
         set: (ref, data) => writes.push({ kind: 'set', ref, data }),
+        create: (ref, data) => writes.push({ kind: 'create', ref, data }),
         update: (ref, data) => writes.push({ kind: 'update', ref, data }),
       };
       const result = await callback(transaction);
       for (const write of writes) {
-        if (write.kind === 'set') documents.set(write.ref.path, write.data);
+        if (write.kind === 'set' || write.kind === 'create') documents.set(write.ref.path, write.data);
         else documents.set(write.ref.path, { ...(documents.get(write.ref.path) || {}), ...write.data });
       }
       return result;
@@ -140,15 +177,57 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
     return run;
   });
 
-  const request = (checkoutRequestId, code = 'SAVE10', quantity = 1, extra = {}) => createMockRequest({
-    checkoutRequestId,
-    customerDetails: validCustomerDetails,
-    shippingAddress: validShippingAddress,
-    paymentMethod: 'cod',
-    couponCode: code,
-    items: [{ productId: 'coupon-test-product', quantity }],
-    ...extra,
-  });
+  const request = (checkoutRequestId, code = 'SAVE10', quantity = 1, extra = {}) => {
+    const body = {
+      checkoutRequestId,
+      customerDetails: validCustomerDetails,
+      shippingAddress: validShippingAddress,
+      paymentMethod: 'razorpay',
+      couponCode: code,
+      items: [{ productId: 'coupon-test-product', quantity }],
+      shippingQuoteId: '00000000-0000-4000-8000-000000000001',
+      ...extra,
+    };
+    const address = validateShippingAddress(body.shippingAddress).cleanAddress;
+    const verifiedItems = (Array.isArray(body.items) ? body.items : []).flatMap((line) => {
+      const product = documents.get(`products/${line.productId}`);
+      const privateProduct = documents.get(`productPrivate/${line.productId}`);
+      const trustedProduct = product && privateProduct ? {
+        ...product,
+        packageDimensions: privateProduct.packageDimensions,
+        packageDetailsUpdatedAt: privateProduct.packageDetailsUpdatedAt,
+      } : product;
+      const result = validatePurchasableProduct(trustedProduct, line);
+      return result.verifiedItem ? [result.verifiedItem] : [];
+    });
+    const mapping = documents.get('supplierPickupMappings/seller-1');
+    const mappingSnapshot = createPickupMappingRateSnapshot(mapping);
+    const quote = {
+      id: body.shippingQuoteId,
+      userId: customerId,
+      addressId: address?.id,
+      createdAt: '2026-12-05T10:00:00.000Z',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      currency: 'INR',
+      totalShippingAmount: 75.25,
+      supplierGroups: [{ supplierId: 'seller-1', pickupMappingId: mapping.id, pickupMappingVersion: mappingSnapshot.configurationVersion,
+        pickupMappingUpdatedAt: mapping.updatedAt, pickupMappingFingerprint: mappingSnapshot.fingerprint,
+        pickupLocationId: mapping.pickupLocationId, pickupLocationName: mapping.pickupLocationName, pickupPin: '302001',
+        parcels: [] }],
+      cartFingerprint: createShippingCartFingerprint(verifiedItems),
+      addressFingerprint: address ? createShippingAddressFingerprint(address) : '',
+      destinationPin: address?.postalCode,
+      status: 'quoted',
+      contextId: createShippingQuoteContextId(customerId), requiresAcknowledgement,
+    };
+    documents.set(`shippingQuotes/${body.shippingQuoteId}`, quote);
+    documents.set(`shippingQuoteContexts/${createShippingQuoteContextId(customerId)}`, {
+      userId: customerId, addressId: address?.id, latestQuoteId: body.shippingQuoteId,
+      latestAmountPaise: 7525, cartFingerprint: quote.cartFingerprint, addressFingerprint: quote.addressFingerprint,
+      acknowledgementPending: requiresAcknowledgement,
+    });
+    return createMockRequest(body);
+  };
 
   return { documents, request };
 }
@@ -174,12 +253,142 @@ function couponRequestId(suffix) {
   return `coupon-request-${suffix}-12345678`;
 }
 
+function pickupFixture(supplierId) {
+  const mapping = {
+    id: supplierId, supplierId, status: 'active', configurationVersion: 1,
+    pickupLocationId: `pickup-${supplierId}`, pickupLocationName: 'Seller Pickup',
+    shiprocketVerifiedAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    addressSnapshot: { name: 'Seller', email: 'seller@example.com', phone: '9876543210', address: '1 Seller Road', city: 'Jaipur', state: 'Rajasthan', country: 'India', postalCode: '302001' },
+  };
+  const snapshot = createPickupMappingRateSnapshot(mapping);
+  return { mapping, group: { supplierId, pickupMappingId: mapping.id, pickupMappingVersion: snapshot.configurationVersion,
+    pickupMappingUpdatedAt: mapping.updatedAt, pickupMappingFingerprint: snapshot.fingerprint,
+    pickupLocationId: mapping.pickupLocationId, pickupLocationName: mapping.pickupLocationName, pickupPin: '302001', parcels: [] } };
+}
+
 test('route handler: rejects unauthenticated user without session cookie', async () => {
   const req = createMockRequest({}, null);
   const res = await POST(req);
   assert.equal(res.status, 401);
   const data = await res.json();
   assert.match(data.error, /Authentication required/);
+});
+
+test('route handler: rejects international destinations when frontend validation is bypassed', async () => {
+  const { documents, request } = setupCouponCheckout(null);
+  for (const [index, country] of ['Kuwait', 'KW', 'United Kingdom', 'GB', 'AE'].entries()) {
+    const response = await POST(request(couponRequestId(`unsupported-country-${index}`), 'SAVE10', 1, {
+      shippingAddress: { ...validShippingAddress, country },
+    }));
+    const result = await response.json();
+    assert.equal(response.status, 400, `${country} must be rejected`);
+    assert.match(result.error, /not available for the initial launch/);
+  }
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
+});
+
+test('route handler: rejects invalid Indian PIN and phone values when frontend validation is bypassed', async (t) => {
+  for (const [label, shippingAddress] of [
+    ['PIN', { ...validShippingAddress, postalCode: '12345A' }],
+    ['mobile', { ...validShippingAddress, phoneNumber: '+91 1234567890' }],
+  ]) {
+    await t.test(label, async () => {
+      const { documents, request } = setupCouponCheckout(null);
+      const response = await POST(request(couponRequestId(`invalid-india-${label}`), '', 1, { shippingAddress }));
+      assert.equal(response.status, 400);
+      assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
+    });
+  }
+});
+
+test('route handler: rejects COD even when the client bypasses the prepaid-only checkout UI', async () => {
+  const { documents, request } = setupCouponCheckout(null);
+  const response = await POST(request(couponRequestId('cod-not-supported'), '', 1, {
+    paymentMethod: 'cod',
+  }));
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /only prepaid Razorpay payments/i);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
+});
+
+test('route handler: requires checkout acknowledgement before creating Razorpay order', async () => {
+  const { documents, request } = setupCouponCheckout(null);
+  const response = await POST(request(couponRequestId('terms-unchecked-razorpay'), '', 1, {
+    paymentMethod: 'razorpay',
+    termsAcknowledged: false,
+  }));
+
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /acknowledge the Terms of Service/i);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
+});
+
+test('route handler: checked Razorpay orders persist the server-owned Terms revision and timestamp once', async () => {
+  const serverTimestamp = { serverTimestamp: true };
+
+  mock.method(FieldValue, 'serverTimestamp', () => serverTimestamp);
+  const { documents, request } = setupCouponCheckout(null);
+  const response = await POST(request(couponRequestId('terms-checked-razorpay'), '', 1, {
+    paymentMethod: 'razorpay',
+    termsAcknowledged: true,
+    checkoutAcknowledgement: { termsVersion: 'client-chosen', acceptedAt: 'client-chosen' },
+  }));
+  const body = await response.json();
+  const order = documents.get(`orders/${body.orderId}`);
+
+  assert.equal(response.status, 200);
+  assert.equal(order.checkoutAcknowledgement.termsVersion, '2026-12-02');
+  assert.equal(order.checkoutAcknowledgement.acceptedAt, serverTimestamp);
+});
+
+test('route handler: browser review boolean cannot replace server-recorded changed-shipping acknowledgement', async () => {
+  const { documents, request } = setupCouponCheckout(null, { requiresAcknowledgement: true });
+  const response = await POST(request(couponRequestId('shipping-ack-missing'), '', 1, { shippingQuoteReviewed: true }));
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /acknowledge the current shipping estimate/i);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
+});
+
+test('route handler: new order items snapshot private product package details, not client-supplied dimensions', async () => {
+  const privateDimensions = { weightKg: 0.7, lengthCm: 15, widthCm: 10, heightCm: 5 };
+  const publicDimensions = { weightKg: 99, lengthCm: 99, widthCm: 99, heightCm: 99 };
+  const { documents, request } = setupCouponCheckout(null, { privatePackageDimensions: privateDimensions, publicPackageDimensions: publicDimensions });
+  const response = await POST(request(couponRequestId('package-snapshot'), '', 1, {
+    items: [{ productId: 'coupon-test-product', quantity: 1, packageDimensions: publicDimensions }],
+  }));
+  const body = await response.json();
+  const order = documents.get(`orders/${body.orderId}`);
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(order.items[0].packageDimensions, privateDimensions);
+  assert.equal(order.items[0].packageDetailsUpdatedAt, '2026-12-01T00:00:00.000Z');
+  assert.equal(order.items[0].packagingProfileSnapshot, undefined);
+  assert.notDeepEqual(order.items[0].packageDimensions, publicDimensions);
+  documents.set('productPrivate/coupon-test-product', {
+    packageDimensions: { weightKg: 4, lengthCm: 60, widthCm: 40, heightCm: 30 },
+    packageDetailsUpdatedAt: '2026-12-11T10:00:00.000Z',
+  });
+  assert.deepEqual(order.items[0].packageDimensions, privateDimensions, 'later product edits do not rewrite the captured order snapshot');
+});
+
+test('route handler: new order rejects a product without valid private package details', async () => {
+  const { documents, request } = setupCouponCheckout(null, { privatePackageDimensions: null });
+  const response = await POST(request(couponRequestId('package-details-missing'), '', 1));
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /missing valid package details/i);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
+});
+
+test('route handler: new order requires a saved package-details timestamp before accepting dimensions', async () => {
+  const { documents, request } = setupCouponCheckout(null, { privatePackageDetailsUpdatedAt: null });
+  const response = await POST(request(couponRequestId('package-date-missing'), '', 1));
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /missing valid package details/i);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 0);
 });
 
 test('route handler: rejects missing or invalid checkoutRequestId', async () => {
@@ -189,6 +398,7 @@ test('route handler: rejects missing or invalid checkoutRequestId', async () => 
   }));
 
   mock.method(adminDb, 'collection', (colName) => {
+    if (colName === 'policyAcceptances') return currentPolicyAcceptanceCollection();
     if (colName === 'users') {
       return {
         doc: (id) => ({
@@ -220,6 +430,7 @@ test('route handler: rejects inactive/draft/archived product with 400', async ()
   }));
 
   mock.method(adminDb, 'collection', (colName) => {
+    if (colName === 'policyAcceptances') return currentPolicyAcceptanceCollection();
     if (colName === 'users') {
       return {
         doc: (id) => ({
@@ -267,6 +478,10 @@ test('route handler: rejects inactive/draft/archived product with 400', async ()
         }),
       };
     }
+    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: true, data: () => ({
+      packageDimensions: { weightKg: 0.8, lengthCm: 20, widthCm: 14, heightCm: 9 },
+      packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+    }) }) }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -290,6 +505,7 @@ test('route handler: rejects invalid or missing variant on variant product with 
   }));
 
   mock.method(adminDb, 'collection', (colName) => {
+    if (colName === 'policyAcceptances') return currentPolicyAcceptanceCollection();
     if (colName === 'users') {
       return {
         doc: (id) => ({
@@ -341,6 +557,10 @@ test('route handler: rejects invalid or missing variant on variant product with 
         }),
       };
     }
+    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: true, data: () => ({
+      packageDimensions: { weightKg: 0.8, lengthCm: 20, widthCm: 14, heightCm: 9 },
+      packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+    }) }) }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -376,6 +596,7 @@ test('route handler: rejects insufficient stock in initial check with 400', asyn
   }));
 
   mock.method(adminDb, 'collection', (colName) => {
+    if (colName === 'policyAcceptances') return currentPolicyAcceptanceCollection();
     if (colName === 'users') {
       return {
         doc: (id) => ({
@@ -423,6 +644,10 @@ test('route handler: rejects insufficient stock in initial check with 400', asyn
         }),
       };
     }
+    if (colName === 'productPrivate') return { doc: () => ({ get: async () => ({ exists: true, data: () => ({
+      packageDimensions: { weightKg: 0.8, lengthCm: 20, widthCm: 14, heightCm: 9 },
+      packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+    }) }) }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -439,17 +664,36 @@ test('route handler: rejects insufficient stock in initial check with 400', asyn
   assert.match(data.error, /Insufficient stock/);
 });
 
-test('route handler: ignores client-supplied tampered prices and creates COD order with authoritative server values', async () => {
+test('route handler: ignores client-supplied tampered prices and creates pending Razorpay order with authoritative server values', async () => {
   mock.method(adminAuth, 'verifySessionCookie', async () => ({
     uid: 'user-101',
     email: 'aarav@example.com',
   }));
 
   let committedOrderRecord = null;
+  let committedOrderItemFinanceSnapshot = null;
   let committedProductUpdate = null;
   let cartCleared = false;
+  const packageDimensions = { weightKg: 0.6, lengthCm: 10, widthCm: 8, heightCm: 4 };
+  const trustedItem = validatePurchasableProduct({
+    title: 'Hand-carved Teak Mirror', price: 14500, stock: 8, status: 'active',
+    sellerId: 'seller-carvings', sellerStoreName: 'Royal Carvings', packageDimensions,
+    packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+  }, { productId: 'mirror-1', quantity: 2 }).verifiedItem;
+  const cleanAddress = validateShippingAddress(validShippingAddress).cleanAddress;
+  const quoteId = '00000000-0000-4000-8000-000000000001';
+  const pickup = pickupFixture('seller-carvings');
+  const quote = {
+    id: quoteId, userId: 'user-101', addressId: cleanAddress.id, createdAt: '2026-12-05T10:00:00.000Z',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), currency: 'INR', totalShippingAmount: 75.25,
+    supplierGroups: [pickup.group], cartFingerprint: createShippingCartFingerprint([trustedItem]),
+    addressFingerprint: createShippingAddressFingerprint(cleanAddress), destinationPin: '302001', status: 'quoted',
+    contextId: createShippingQuoteContextId('user-101'), requiresAcknowledgement: false,
+  };
+  const quoteContext = { userId: 'user-101', addressId: cleanAddress.id, latestQuoteId: quoteId, latestAmountPaise: 7525, cartFingerprint: quote.cartFingerprint, addressFingerprint: quote.addressFingerprint };
 
   mock.method(adminDb, 'collection', (colName) => {
+    if (colName === 'policyAcceptances') return currentPolicyAcceptanceCollection();
     if (colName === 'users') {
       return {
         doc: (id) => ({
@@ -517,12 +761,22 @@ test('route handler: ignores client-supplied tampered prices and creates COD ord
         add: async () => ({ id: 'notif-1' }),
       };
     }
+    if (colName === 'productPrivate') return { doc: (id) => ({ id, path: `mock/productPrivate/${id}`, get: async () => ({ exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z', costPerItem: 7000 }) }) }) };
+    if (colName === 'orderItemFinanceSnapshots') return { doc: (id) => ({ id, path: `mock/orderItemFinanceSnapshots/${id}` }) };
+    if (colName === 'supplierPickupMappings' || colName === 'sellers' || colName === 'shippingQuotes' || colName === 'shippingQuoteConsumptions' || colName === 'shippingQuoteContexts') return { doc: (id) => ({ id, path: `mock/${colName}/${id}` }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
   mock.method(adminDb, 'runTransaction', async (txCallback) => {
     const tx = {
       get: async (ref) => {
+        if (ref.path?.includes('shippingQuotes')) return { exists: true, data: () => quote };
+        if (ref.path?.includes('shippingQuoteConsumptions')) return { exists: false, data: () => undefined };
+        if (ref.path?.includes('shippingQuoteContexts')) return { exists: true, data: () => quoteContext };
+        if (ref.path?.includes('supplierPickupMappings')) return { exists: true, id: pickup.mapping.id, data: () => pickup.mapping };
+        if (ref.path?.includes('sellers')) return { exists: true, data: () => ({ status: 'approved' }) };
+        if (ref.path?.includes('users/seller-carvings')) return { exists: true, data: () => ({ status: 'active', role: 'seller' }) };
+        if (ref.path?.includes('productPrivate')) return { exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z', costPerItem: 7000 }) };
         if (ref.path?.includes('products')) {
           return {
             exists: true,
@@ -548,6 +802,11 @@ test('route handler: ignores client-supplied tampered prices and creates COD ord
           cartCleared = true;
         }
       },
+      create: (ref, data) => {
+        if (ref.path?.includes('orderItemFinanceSnapshots')) {
+          committedOrderItemFinanceSnapshot = { ref, data };
+        }
+      },
       update: (ref, data) => {
         if (ref.path?.includes('products')) {
           committedProductUpdate = data;
@@ -561,7 +820,8 @@ test('route handler: ignores client-supplied tampered prices and creates COD ord
     checkoutRequestId: 'req-unique-id-12345682',
     customerDetails: validCustomerDetails,
     shippingAddress: validShippingAddress,
-    paymentMethod: 'cod',
+    paymentMethod: 'razorpay',
+    shippingQuoteId: quoteId,
     items: [
       {
         productId: 'mirror-1',
@@ -576,28 +836,43 @@ test('route handler: ignores client-supplied tampered prices and creates COD ord
   });
 
   const res = await POST(req);
-  assert.equal(res.status, 200);
   const data = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(data));
   assert.equal(data.success, true);
-  assert.equal(data.paymentMethod, 'cod');
-  assert.equal(data.totalAmount, 29000); // 14500 * 2 = 29000
+  assert.equal(data.paymentMethod, 'razorpay');
+  assert.equal(data.totalAmount, 29075.25); // persisted item total plus server-quoted shipping
 
   // Verify committed order record
   assert.ok(committedOrderRecord);
+  assert.equal(committedOrderRecord.supplierEarningsPolicyVersion, 1);
+  assert.equal(committedOrderRecord.pricing.shippingFee, 75.25);
+  assert.equal(committedOrderRecord.shippingQuoteSnapshot.quoteId, quoteId);
   assert.equal(committedOrderRecord.items[0].unitPrice, 14500);
   assert.equal(committedOrderRecord.items[0].totalPrice, 29000);
   assert.equal(committedOrderRecord.items[0].sellerId, 'seller-carvings');
-  assert.equal(committedOrderRecord.pricing.totalAmount, 29000);
+  assert.equal('wholesaleCost' in committedOrderRecord.items[0], false);
+  assert.ok(committedOrderRecord.items[0].itemId);
+  assert.equal(committedOrderRecord.items[0].fulfillmentStatus, 'awaiting_assignment');
+  assert.equal(committedOrderRecord.pricing.totalAmount, 29075.25);
   assert.equal(committedOrderRecord.pricing.subtotal, 29000);
   assert.equal(committedOrderRecord.pricing.taxAmount, 4423.73);
   assert.equal(committedOrderRecord.pricing.preTaxAmount, 24576.27);
   assert.equal(committedOrderRecord.pricing.payableItemsTotal, 29000);
-  assert.equal(committedOrderRecord.payment.method, 'cod');
+  assert.equal(committedOrderRecord.payment.method, 'razorpay');
   assert.equal(committedOrderRecord.payment.status, 'pending');
-  assert.equal(committedOrderRecord.orderStatus, 'confirmed');
+  assert.equal(committedOrderRecord.orderStatus, 'pending');
+  assert.equal(committedOrderRecord.shippingAddress.country, 'India');
+  assert.equal(committedOrderRecord.shippingAddress.phoneNumber, '+919876543210');
+  assert.equal(committedOrderRecord.customerDetails.phone, '+919876543210');
 
   // Verify wholesale cost was not leaked
   assert.equal('costPerItem' in committedOrderRecord.items[0], false);
+  assert.ok(committedOrderItemFinanceSnapshot);
+  assert.equal(committedOrderItemFinanceSnapshot.data.orderId, 'ord-new-123');
+  assert.equal(committedOrderItemFinanceSnapshot.data.productId, 'mirror-1');
+  assert.equal(committedOrderItemFinanceSnapshot.data.supplierId, 'seller-carvings');
+  assert.equal(committedOrderItemFinanceSnapshot.data.quantity, 2);
+  assert.equal(committedOrderItemFinanceSnapshot.data.wholesaleUnitAmountPaise, 700000);
 
   // Verify atomic stock deduction
   assert.ok(committedProductUpdate);
@@ -613,8 +888,25 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
   }));
 
   let writesCommitted = false;
+  const packageDimensions = { weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 4 };
+  const trustedItem = validatePurchasableProduct({
+    title: 'Rare Vintage Vase', price: 20000, stock: 1, status: 'active', sellerId: 'seller-vintage',
+    packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z',
+  }, { productId: 'vase-1', quantity: 1 }).verifiedItem;
+  const cleanAddress = validateShippingAddress(validShippingAddress).cleanAddress;
+  const quoteId = '00000000-0000-4000-8000-000000000001';
+  const pickup = pickupFixture('seller-vintage');
+  const quote = {
+    id: quoteId, userId: 'user-101', addressId: cleanAddress.id, createdAt: '2026-12-05T10:00:00.000Z',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(), currency: 'INR', totalShippingAmount: 75.25,
+    supplierGroups: [pickup.group], cartFingerprint: createShippingCartFingerprint([trustedItem]),
+    addressFingerprint: createShippingAddressFingerprint(cleanAddress), destinationPin: '302001', status: 'quoted',
+    contextId: createShippingQuoteContextId('user-101'), requiresAcknowledgement: false,
+  };
+  const quoteContext = { userId: 'user-101', addressId: cleanAddress.id, latestQuoteId: quoteId, latestAmountPaise: 7525, cartFingerprint: quote.cartFingerprint, addressFingerprint: quote.addressFingerprint };
 
   mock.method(adminDb, 'collection', (colName) => {
+    if (colName === 'policyAcceptances') return currentPolicyAcceptanceCollection();
     if (colName === 'users') {
       return {
         doc: (id) => ({
@@ -675,6 +967,8 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
         }),
       };
     }
+    if (colName === 'productPrivate') return { doc: (id) => ({ path: `mock/productPrivate/${id}`, get: async () => ({ exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z' }) }) }) };
+    if (colName === 'supplierPickupMappings' || colName === 'sellers' || colName === 'shippingQuotes' || colName === 'shippingQuoteConsumptions' || colName === 'shippingQuoteContexts') return { doc: (id) => ({ id, path: `mock/${colName}/${id}` }) };
     throw new Error(`Unexpected collection ${colName}`);
   });
 
@@ -682,6 +976,13 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
   mock.method(adminDb, 'runTransaction', async (txCallback) => {
     const tx = {
       get: async (ref) => {
+        if (ref.path?.includes('shippingQuotes')) return { exists: true, data: () => quote };
+        if (ref.path?.includes('shippingQuoteConsumptions')) return { exists: false, data: () => undefined };
+        if (ref.path?.includes('shippingQuoteContexts')) return { exists: true, data: () => quoteContext };
+        if (ref.path?.includes('supplierPickupMappings')) return { exists: true, id: pickup.mapping.id, data: () => pickup.mapping };
+        if (ref.path?.includes('sellers')) return { exists: true, data: () => ({ status: 'approved' }) };
+        if (ref.path?.includes('users/seller-vintage')) return { exists: true, data: () => ({ status: 'active', role: 'seller' }) };
+        if (ref.path?.includes('productPrivate')) return { exists: true, data: () => ({ packageDimensions, packageDetailsUpdatedAt: '2026-12-01T00:00:00.000Z' }) };
         if (ref.path?.includes('products')) {
           return {
             exists: true,
@@ -704,6 +1005,7 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
       update: () => {
         writesCommitted = true;
       },
+      create: () => {},
     };
     return txCallback(tx);
   });
@@ -713,12 +1015,13 @@ test('route handler: cleanly aborts transaction with 400 when stock is depleted 
     customerDetails: validCustomerDetails,
     shippingAddress: validShippingAddress,
     paymentMethod: 'razorpay',
+    shippingQuoteId: quoteId,
     items: [{ productId: 'vase-1', quantity: 1 }],
   });
 
   const res = await POST(req);
-  assert.equal(res.status, 400); // Clean 400 error, not 500
   const data = await res.json();
+  assert.equal(res.status, 400, JSON.stringify(data)); // Stock became unavailable after the initial server read.
   assert.match(data.error, /out_of_stock|not active|Insufficient stock/);
   assert.equal(writesCommitted, false); // Proves no partial deductions occurred!
 });
@@ -807,7 +1110,7 @@ test('route handler: rejects missing and malformed usageCount when a limit is co
   }
 });
 
-test('route handler: serializes concurrent attempts for the final Firestore coupon use', async () => {
+test('route handler: serializes concurrent prepaid checkouts for the same customer', async () => {
   const coupon = validFirestoreCoupon({ usageLimit: 1, usageCount: 0 });
   const { documents, request } = setupCouponCheckout(coupon);
 
@@ -816,7 +1119,7 @@ test('route handler: serializes concurrent attempts for the final Firestore coup
     POST(request(couponRequestId('concurrent-b'), 'SAVE10', 2)),
   ]);
   assert.equal(documents.get('coupons/coupon-1').usageCount, 1);
-  assert.deepEqual([first.status, second.status].sort(), [200, 400]);
+  assert.deepEqual([first.status, second.status].sort(), [200, 409]);
   assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 1);
 });
 
@@ -852,28 +1155,70 @@ test('route handler: retrying the same checkout request does not consume coupon 
   const reqId = couponRequestId('retry');
 
   const first = await POST(request(reqId));
-  const retry = await POST(request(reqId));
+  const retry = await POST(request(reqId, 'SAVE10', 1, { termsAcknowledged: false }));
   assert.equal(first.status, 200);
   assert.equal(retry.status, 200);
   assert.equal((await retry.json()).orderId, (await first.json()).orderId);
   assert.equal(documents.get('coupons/coupon-1').usageCount, 1);
+  const orders = [...documents.entries()].filter(([path]) => path.startsWith('orders/'));
+  assert.equal(orders.length, 1);
+  assert.equal(orders[0][1].checkoutAcknowledgement.termsVersion, '2026-12-02');
+});
+
+test('route handler: a shipping quote consumption prevents reuse by a later checkout request', async () => {
+  const { documents, request } = setupCouponCheckout(null);
+  const quoteId = '00000000-0000-4000-8000-000000000001';
+  const first = await POST(request(couponRequestId('quote-use-first'), ''));
+  assert.equal(first.status, 200);
+  assert.equal(documents.has(`shippingQuoteConsumptions/${quoteId}`), true);
+
+  // Simulate an independently initiated later checkout after the active-order
+  // coordination window has elapsed and the first order is terminal; quote
+  // consumption remains authoritative even after ordinary retry guards clear.
+  const firstBody = await first.json();
+  const firstOrder = documents.get(`orders/${firstBody.orderId}`);
+  firstOrder.payment.status = 'cancelled';
+  firstOrder.orderStatus = 'cancelled';
+  documents.set(`orders/${firstBody.orderId}`, firstOrder);
+  documents.delete('checkoutRequests/_active_razorpay_user-101');
+  const coordination = documents.get('checkoutRequests/_checkout_coord_user-101');
+  documents.set('checkoutRequests/_checkout_coord_user-101', {
+    ...coordination,
+    createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+  });
+  const second = await POST(request(couponRequestId('quote-use-second'), ''));
+  assert.equal(second.status, 409);
+  assert.match((await second.json()).error, /estimate has already been used/i);
   assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 1);
 });
 
-test('route handler: pending COD order holds a per-user slot until delivery or cancellation', async () => {
+test('route handler: exactly one simultaneous checkout consumes the same shipping quote', async () => {
+  const { documents, request } = setupCouponCheckout(null);
+  const responses = await Promise.all([
+    POST(request(couponRequestId('same-quote-concurrent-a'), '', 1)),
+    POST(request(couponRequestId('same-quote-concurrent-b'), '', 1)),
+  ]);
+  const statuses = (await Promise.all(responses.map(async (response) => ({ status: response.status, body: await response.json() }))))
+    .map((response) => response.status).sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 409]);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('orders/')).length, 1);
+  assert.equal([...documents.keys()].filter((path) => path.startsWith('shippingQuoteConsumptions/')).length, 1);
+});
+
+test('route handler: pending Razorpay order prevents a duplicate checkout while its payment is unresolved', async () => {
   const coupon = validFirestoreCoupon({ usageLimit: 10, perUserLimit: 1 });
   const { documents, request } = setupCouponCheckout(coupon);
 
-  const first = await POST(request(couponRequestId('user-slot-cod'), 'SAVE10', 1));
+  const first = await POST(request(couponRequestId('user-slot-prepaid'), 'SAVE10', 1));
   assert.equal(first.status, 200);
   const usageEntry = [...documents.entries()].find(([path]) => path.startsWith('couponUserUsage/'));
   assert.equal(usageEntry?.[1].occupiedCount, 1);
   const reservation = [...documents.entries()].find(([path]) => path.includes('/reservations/'))?.[1];
-  assert.equal(reservation?.state, 'awaiting_delivery');
+  assert.equal(reservation?.state, 'reserved');
 
   const second = await POST(request(couponRequestId('user-slot-second'), 'SAVE10', 2));
   assert.equal(second.status, 409);
-  assert.match((await second.json()).error, /per-customer usage limit/i);
+  assert.match((await second.json()).error, /earlier online payment needs a status check/i);
   assert.equal(documents.get('coupons/coupon-1').usageCount, 1);
 });
 

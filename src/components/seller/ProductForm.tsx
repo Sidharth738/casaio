@@ -12,6 +12,7 @@ import { getCategories } from '@/lib/firebase/firestore';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
+import { ProductPackageDimensionsSchema } from '@/lib/products/package-dimensions';
 
 interface ProductFormProps {
   initialProduct?: Product | null;
@@ -46,6 +47,10 @@ export const ProductForm: React.FC<ProductFormProps> = ({
   const [costPerItem, setCostPerItem] = useState(
     initialProduct?.costPerItem?.toString() || ''
   );
+  const [packageLengthCm, setPackageLengthCm] = useState(initialProduct?.packageDimensions?.lengthCm?.toString() || '');
+  const [packageWidthCm, setPackageWidthCm] = useState(initialProduct?.packageDimensions?.widthCm?.toString() || '');
+  const [packageHeightCm, setPackageHeightCm] = useState(initialProduct?.packageDimensions?.heightCm?.toString() || '');
+  const [packageWeightKg, setPackageWeightKg] = useState(initialProduct?.packageDimensions?.weightKg?.toString() || '');
   const [sku, setSku] = useState(initialProduct?.sku || '');
   const [stock, setStock] = useState(initialProduct?.stock?.toString() || '10');
   const [lowStockThreshold, setLowStockThreshold] = useState(
@@ -160,6 +165,33 @@ export const ProductForm: React.FC<ProductFormProps> = ({
     if (!categoryId) newErrors.categoryId = 'Category selection is required';
     if (images.length === 0) newErrors.images = 'At least one product image is required';
 
+    const packageValues = {
+      lengthCm: Number(packageLengthCm),
+      widthCm: Number(packageWidthCm),
+      heightCm: Number(packageHeightCm),
+      weightKg: Number(packageWeightKg),
+    };
+    const rawPackageValues = {
+      lengthCm: packageLengthCm,
+      widthCm: packageWidthCm,
+      heightCm: packageHeightCm,
+      weightKg: packageWeightKg,
+    };
+    const packageParsed = ProductPackageDimensionsSchema.safeParse(packageValues);
+    if (!packageParsed.success) {
+      const fieldLabels = {
+        lengthCm: 'Enter a package length greater than 0.5 cm and no more than 300 cm.',
+        widthCm: 'Enter a package width greater than 0.5 cm and no more than 300 cm.',
+        heightCm: 'Enter a package height greater than 0.5 cm and no more than 300 cm.',
+        weightKg: 'Enter a package weight greater than 0 kg and no more than 100 kg.',
+      };
+      for (const field of Object.keys(fieldLabels) as Array<keyof typeof fieldLabels>) {
+        if (!rawPackageValues[field].trim() || packageParsed.error.issues.some((issue) => issue.path[0] === field)) {
+          newErrors[field] = fieldLabels[field];
+        }
+      }
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
@@ -184,6 +216,19 @@ export const ProductForm: React.FC<ProductFormProps> = ({
       price: parseFloat(price),
       compareAtPrice: compareAtPrice ? parseFloat(compareAtPrice) : undefined,
       costPerItem: costPerItem ? parseFloat(costPerItem) : undefined,
+      ...(ProductPackageDimensionsSchema.safeParse({
+        lengthCm: Number(packageLengthCm),
+        widthCm: Number(packageWidthCm),
+        heightCm: Number(packageHeightCm),
+        weightKg: Number(packageWeightKg),
+      }).success ? {
+        packageDimensions: {
+          lengthCm: Number(packageLengthCm),
+          widthCm: Number(packageWidthCm),
+          heightCm: Number(packageHeightCm),
+          weightKg: Number(packageWeightKg),
+        },
+      } : {}),
       sku: sku.trim() || `SKU-${Date.now().toString().slice(-6)}`,
       stock: parseInt(stock),
       lowStockThreshold: parseInt(lowStockThreshold) || 3,
@@ -264,6 +309,21 @@ export const ProductForm: React.FC<ProductFormProps> = ({
             className="w-full p-3.5 text-xs border border-zinc-200 rounded-lg focus:outline-none focus:border-zinc-900 leading-relaxed font-sans"
           />
         </div>
+      </div>
+
+      <div className="bg-white rounded-2xl border border-zinc-200/80 p-6 sm:p-8 shadow-xs space-y-4">
+        <div className="pb-3 border-b border-zinc-100">
+          <h3 className="font-serif font-bold text-lg text-zinc-950">Package Details</h3>
+          <p className="text-xs text-zinc-500 mt-1">Enter the measurements of one product unit as it will be packed for dispatch, including its carton and protective packaging. Use whole-centimetre dimensions for shipping estimates.</p>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Input label="Package length (cm) *" type="number" min="0.51" max="300" step="any" value={packageLengthCm} onChange={(event) => setPackageLengthCm(event.target.value)} error={errors.lengthCm} required />
+          <Input label="Package width (cm) *" type="number" min="0.51" max="300" step="any" value={packageWidthCm} onChange={(event) => setPackageWidthCm(event.target.value)} error={errors.widthCm} required />
+          <Input label="Package height (cm) *" type="number" min="0.51" max="300" step="any" value={packageHeightCm} onChange={(event) => setPackageHeightCm(event.target.value)} error={errors.heightCm} required />
+          <Input label="Package weight (kg) *" type="number" min="0.001" max="100" step="any" value={packageWeightKg} onChange={(event) => setPackageWeightKg(event.target.value)} error={errors.weightKg} required />
+        </div>
+        <p className="text-xs text-zinc-500">Package weight and dimensions are required for new physical products. Shipping readiness also depends on supplier approval, account status and a verified pickup mapping.</p>
+        {initialProduct?.packagingProfileId && <p className="text-xs text-amber-800">This product has a legacy packaging-profile assignment. It remains stored for compatibility; new shipping estimates use the product package details above.</p>}
       </div>
 
       {/* 2. Media & Imagery Card */}

@@ -109,6 +109,25 @@ test('mergeLegacyOrders merges only participating non-duplicate orders and sorts
   assert.equal(merged[2].id, 'ord-1');
 });
 
+test('legacy order merging preserves historical international addresses and COD payment records', () => {
+  const historicalOrder = {
+    id: 'ord-historical-international-cod',
+    createdAt: '2025-04-03T10:00:00.000Z',
+    sellerIds: ['seller-1'],
+    items: [{ sellerId: 'seller-1', productId: 'p1' }],
+    shippingAddress: {
+      country: 'United Kingdom',
+      postalCode: 'SW1A 1AA',
+      phoneNumber: '+44 7700900123',
+    },
+    payment: { method: 'cod', status: 'pending' },
+  };
+
+  const merged = mergeLegacyOrders([], [historicalOrder], 'seller-1');
+  assert.equal(merged.length, 1);
+  assert.deepEqual(merged[0], historicalOrder);
+});
+
 test('multi-vendor privacy: Seller A cannot access Seller B items, pricing, or payment secrets', () => {
   const multiVendorOrder = {
     id: 'ord-shared-123',

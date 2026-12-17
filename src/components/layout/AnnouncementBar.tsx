@@ -8,13 +8,13 @@ export const AnnouncementBar: React.FC = () => {
       <div className="max-w-7xl mx-auto flex items-center justify-between">
         <div className="hidden md:flex items-center gap-2 text-zinc-400">
           <Sparkles className="w-3.5 h-3.5 text-orange-500" />
-          <span>Curated dropshipping collections directly from certified artisans.</span>
+          <span>Browse curated home and décor collections from Casaio.</span>
         </div>
 
         <div className="w-full md:w-auto text-center flex items-center justify-center gap-2">
-          <span>
-            Complimentary shipping available on every order
-          </span>
+          <Link href="/shipping-policy" className="hover:text-white">
+            Shipping within India · charge shown at checkout
+          </Link>
           <span className="hidden sm:inline text-zinc-600">|</span>
           <span className="hidden sm:inline text-orange-400 font-mono tracking-wider font-semibold">
             CODE: CASAIO10
@@ -31,7 +31,7 @@ export const AnnouncementBar: React.FC = () => {
           </Link>
           <span className="text-zinc-700">|</span>
           <Link href="/track-order" className="hover:text-zinc-200 transition-colors">
-            Track Order
+            Order Status
           </Link>
         </div>
       </div>

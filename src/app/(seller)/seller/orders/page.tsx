@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import type { SellerOrder } from '@/lib/orders/seller-projection';
+import type { FulfillmentStatus } from '@/types';
 import { getSellerOrders } from '@/lib/firebase/firestore';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -21,7 +22,7 @@ export default function SellerOrdersPage() {
   const [orders, setOrders] = useState<SellerOrder[]>([]);
   const [isFetched, setIsFetched] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'shipped' | 'delivered'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | FulfillmentStatus>('all');
 
   const loading = !isFetched && Boolean(user);
 
@@ -51,17 +52,8 @@ export default function SellerOrdersPage() {
 
     if (!matchesSearch) return false;
 
-    if (statusFilter === 'pending') {
-      return o.orderStatus === 'pending' || o.orderStatus === 'confirmed' || o.orderStatus === 'processing';
-    }
-    if (statusFilter === 'shipped') {
-      return o.orderStatus === 'shipped' || o.orderStatus === 'out_for_delivery';
-    }
-    if (statusFilter === 'delivered') {
-      return o.orderStatus === 'delivered';
-    }
-
-    return true;
+    const ownItems = o.items.filter((item) => item.sellerId === user?.uid);
+    return statusFilter === 'all' || ownItems.some((item) => item.fulfillmentStatus === statusFilter);
   });
 
   return (
@@ -73,7 +65,7 @@ export default function SellerOrdersPage() {
             Dropship Orders & Dispatches
           </h1>
           <p className="text-xs text-zinc-500 mt-1">
-            Monitor client orders for your pieces, generate packing slips, and update courier milestones.
+            Review your assigned order items, accept or reject assignments, and update fulfillment and tracking.
           </p>
         </div>
 
@@ -98,7 +90,7 @@ export default function SellerOrdersPage() {
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto text-xs">
-          {(['all', 'pending', 'shipped', 'delivered'] as const).map((filter) => (
+          {(['all', 'assigned', 'accepted', 'rejected', 'processing', 'packed', 'dispatched', 'out_for_delivery', 'delivered'] as const).map((filter) => (
             <button
               key={filter}
               onClick={() => setStatusFilter(filter)}
@@ -204,25 +196,19 @@ export default function SellerOrdersPage() {
 
                       <td className="py-4 px-4">
                         <Badge variant={o.paymentStatus === 'captured' ? 'accent' : 'secondary'} size="sm" className="capitalize">
-                          {o.paymentMethod === 'cod' ? `COD · ${o.paymentStatus.replace(/_/g, ' ')}` : o.paymentStatus.replace(/_/g, ' ')}
+                          {o.paymentStatus.replace(/_/g, ' ')}
                         </Badge>
                       </td>
 
-                      {/* Status */}
+                  {/* Item-level fulfillment status */}
                       <td className="py-4 px-4">
-                        <Badge
-                          variant={
-                            o.orderStatus === 'delivered'
-                              ? 'secondary'
-                              : o.orderStatus === 'shipped' || o.orderStatus === 'out_for_delivery'
-                              ? 'accent'
-                              : 'default'
-                          }
-                          size="sm"
-                          className="capitalize"
-                        >
-                          {o.orderStatus.replace(/_/g, ' ')}
-                        </Badge>
+                        <div className="flex max-w-56 flex-wrap gap-1">
+                          {sellerItems.map((item) => (
+                            <Badge key={item.itemId || `${item.productId}:${item.variantSku || ''}`} variant={item.fulfillmentStatus === 'delivered' ? 'secondary' : item.fulfillmentStatus === 'dispatched' || item.fulfillmentStatus === 'shipped' || item.fulfillmentStatus === 'out_for_delivery' ? 'accent' : 'default'} size="sm" className="capitalize">
+                              {item.fulfillmentStatus.replace(/_/g, ' ')}
+                            </Badge>
+                          ))}
+                        </div>
                       </td>
 
                       {/* Action */}

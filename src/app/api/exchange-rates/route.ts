@@ -20,7 +20,12 @@ export async function GET() {
     );
 
     return NextResponse.json(
-      { base: BASE_CURRENCY, rates, asOf: data.time_last_update_utc || new Date().toISOString() },
+      {
+        base: BASE_CURRENCY,
+        rates,
+        asOf: data.time_last_update_utc || null,
+        fetchedAt: new Date().toISOString(),
+      },
       { headers: { 'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400' } },
     );
   } catch {

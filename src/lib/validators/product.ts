@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { PACKAGING_PROFILE_IDS } from '@/lib/products/packaging-profiles';
+import { ProductPackageDimensionsSchema } from '@/lib/products/package-dimensions';
 
 export const CategorySchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters').max(60),
@@ -43,6 +45,9 @@ export const ProductSchema = z.object({
   price: z.number().positive('Price must be greater than 0'),
   compareAtPrice: z.number().positive().optional(),
   costPerItem: z.number().positive().optional(),
+  packagingProfileId: z.enum(PACKAGING_PROFILE_IDS).nullable().optional(),
+  productWeightKg: z.number().finite().positive().nullable().optional(),
+  packageDimensions: ProductPackageDimensionsSchema.optional(),
   sku: z.string().min(1).max(100),
   barcode: z.string().max(100).optional(),
   stock: z.number().int().min(0),
@@ -57,8 +62,8 @@ export const ProductSchema = z.object({
   isFeatured: z.boolean().default(false),
 });
 
-export const CreateProductSchema = ProductSchema;
-export const UpdateProductSchema = ProductSchema.partial().omit({ sellerId: true });
+export const CreateProductSchema = ProductSchema.extend({ packageDimensions: ProductPackageDimensionsSchema });
+export const UpdateProductSchema = ProductSchema.partial().omit({ sellerId: true }).strict();
 
 // Sellers may edit fields exposed by ProductForm and inventory controls. Keep
 // storefront metrics, ownership, timestamps, and moderation fields server-owned.
@@ -70,6 +75,9 @@ export const SellerProductUpdateSchema = z.object({
   price: ProductSchema.shape.price.optional(),
   compareAtPrice: ProductSchema.shape.compareAtPrice.optional(),
   costPerItem: ProductSchema.shape.costPerItem.optional(),
+  packagingProfileId: z.enum(PACKAGING_PROFILE_IDS).nullable().optional(),
+  productWeightKg: z.number().finite().positive().nullable().optional(),
+  packageDimensions: ProductPackageDimensionsSchema.optional(),
   sku: ProductSchema.shape.sku.optional(),
   stock: ProductSchema.shape.stock.optional(),
   lowStockThreshold: z.number().int().min(0).optional(),
@@ -78,7 +86,17 @@ export const SellerProductUpdateSchema = z.object({
   tags: z.array(z.string()).max(20).optional(),
   images: z.array(SellerProductImageSchema).min(1).max(10).optional(),
   status: z.enum(['draft', 'active', 'out_of_stock', 'archived']).optional(),
-}).strict();
+}).strict().superRefine((value, context) => {
+  const hasProfile = Object.prototype.hasOwnProperty.call(value, 'packagingProfileId');
+  const hasWeight = Object.prototype.hasOwnProperty.call(value, 'productWeightKg');
+  if (hasProfile !== hasWeight || (hasProfile && ((value.packagingProfileId === null) !== (value.productWeightKg === null)))) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: [hasProfile ? 'productWeightKg' : 'packagingProfileId'],
+      message: 'Select a packaging profile and enter product weight together, or clear both.',
+    });
+  }
+});
 
 export type CategoryInput = z.infer<typeof CategorySchema>;
 export type ProductInput = z.infer<typeof ProductSchema>;

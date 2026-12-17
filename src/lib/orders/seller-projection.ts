@@ -6,8 +6,12 @@ import type {
   PaymentMethod,
   PaymentStatus,
 } from '@/types';
+import { isPaymentEligibleForSupplierFulfillment } from './fulfillment-validation';
 
 export interface SellerOrderItem {
+  itemId?: string;
+  /** Ephemeral selector for explicit legacy-item updates; never persisted as identity. */
+  legacyItemIndex?: number;
   productId: string;
   variantSku?: string;
   title: string;
@@ -20,10 +24,12 @@ export interface SellerOrderItem {
   sellerStoreName: string;
   fulfillmentStatus: FulfillmentStatus;
   trackingDetails?: {
+    shipmentId?: string;
     carrier: string;
     trackingNumber: string;
     trackingUrl?: string;
     shippedAt?: string;
+    deliveredAt?: string;
     estimatedDelivery?: string;
   };
 }
@@ -73,16 +79,24 @@ export interface SellerOrder {
  * If the seller has no line items in the order, returns null.
  */
 export function projectSellerOrder(order: Order, sellerId: string): SellerOrder | null {
-  if (!order || !sellerId || !Array.isArray(order.items)) {
+  if (!order || !sellerId || !Array.isArray(order.items) ||
+      !isPaymentEligibleForSupplierFulfillment(order.payment)) {
     return null;
   }
 
-  const sellerItems = order.items.filter((item) => item.sellerId === sellerId);
+  const sellerItems = order.items.map((item, legacyItemIndex) => ({ item, legacyItemIndex })).filter(({ item }) =>
+    item.sellerId === sellerId &&
+    // New items are visible only after an explicit admin assignment. Legacy items
+    // without IDs retain their existing supplier visibility for compatibility.
+    (!item.itemId || item.fulfillmentStatus !== 'awaiting_assignment')
+  );
   if (sellerItems.length === 0) {
     return null;
   }
 
-  const projectedItems: SellerOrderItem[] = sellerItems.map((item) => ({
+  const projectedItems: SellerOrderItem[] = sellerItems.map(({ item, legacyItemIndex }) => ({
+    ...(item.itemId ? { itemId: item.itemId } : {}),
+    ...(!item.itemId ? { legacyItemIndex } : {}),
     productId: item.productId,
     ...(item.variantSku ? { variantSku: item.variantSku } : {}),
     title: item.title,
@@ -94,7 +108,15 @@ export function projectSellerOrder(order: Order, sellerId: string): SellerOrder 
     sellerId: item.sellerId,
     sellerStoreName: item.sellerStoreName,
     fulfillmentStatus: item.fulfillmentStatus,
-    ...(item.trackingDetails ? { trackingDetails: { ...item.trackingDetails } } : {}),
+    ...(item.trackingDetails ? { trackingDetails: {
+      ...(item.trackingDetails.shipmentId ? { shipmentId: item.trackingDetails.shipmentId } : {}),
+      carrier: item.trackingDetails.carrier,
+      trackingNumber: item.trackingDetails.trackingNumber,
+      ...(item.trackingDetails.trackingUrl ? { trackingUrl: item.trackingDetails.trackingUrl } : {}),
+      ...(item.trackingDetails.shippedAt ? { shippedAt: item.trackingDetails.shippedAt } : {}),
+      ...(item.trackingDetails.deliveredAt ? { deliveredAt: item.trackingDetails.deliveredAt } : {}),
+      ...(item.trackingDetails.estimatedDelivery ? { estimatedDelivery: item.trackingDetails.estimatedDelivery } : {}),
+    } } : {}),
   }));
 
   const sellerSubtotal = projectedItems.reduce((sum, item) => sum + item.totalPrice, 0);

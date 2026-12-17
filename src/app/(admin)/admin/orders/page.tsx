@@ -13,6 +13,7 @@ import { useAuth } from '@/hooks/useAuth';
 import type { Order, OrderStatus } from '@/types';
 import { Badge } from '@/components/ui/Badge';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { getAdminStatusOverrideErrorMessage } from '@/lib/orders/admin-status-override-error';
 
 export default function AdminOrdersPage() {
   const { user } = useAuth();
@@ -70,7 +71,8 @@ export default function AdminOrdersPage() {
           prev.map((o) => (o.id === orderId ? { ...o, orderStatus: newStatus } : o))
         );
       } else {
-        alert('Failed to override order status.');
+        const data = await res.json().catch(() => ({})) as { error?: string };
+        alert(getAdminStatusOverrideErrorMessage(res.status, data.error));
       }
     } catch {
       alert('Error updating order status.');
@@ -267,9 +269,11 @@ export default function AdminOrdersPage() {
                         <option value="processing">Processing</option>
                         <option value="shipped">Shipped</option>
                         <option value="out_for_delivery">Out for Delivery</option>
-                        <option value="delivered">Delivered</option>
-                        <option value="cancelled">Cancelled</option>
+                        {!['pending', 'confirmed', 'processing', 'shipped', 'out_for_delivery'].includes(o.orderStatus) && (
+                          <option value={o.orderStatus} disabled>{o.orderStatus.replace(/_/g, ' ')} (workflow controlled)</option>
+                        )}
                       </select>
+                      <p className="mt-1 text-[10px] text-zinc-500">Cancellation and delivery are recorded through their dedicated workflows.</p>
                     </td>
                   </tr>
                 ))}

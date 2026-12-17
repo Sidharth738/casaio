@@ -4,5 +4,8 @@ import type { Product } from '@/types';
 export function toPublicProduct(product: Product): Product {
   const publicProduct = { ...product };
   delete publicProduct.costPerItem;
+  delete publicProduct.packageDimensions;
+  delete publicProduct.packagingProfileId;
+  delete publicProduct.productWeightKg;
   return publicProduct as Product;
 }

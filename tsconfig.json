@@ -36,7 +36,11 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts",
     ".next/playwright/types/**/*.ts",
-    ".next/playwright/dev/types/**/*.ts"
+    ".next/playwright/dev/types/**/*.ts",
+    ".next/shipment-playwright/types/**/*.ts",
+    ".next/shipment-playwright/dev/types/**/*.ts",
+    ".next/shipment-phase410-20261205/types/**/*.ts",
+    ".next/shipment-phase410-20261205/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

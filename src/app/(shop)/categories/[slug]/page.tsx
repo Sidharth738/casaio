@@ -9,7 +9,7 @@ import { CategorySortSelect } from '@/components/product/CategorySortSelect';
 import { getPublicCategoryBySlug, getPublicProductPage } from '@/lib/firebase/server-catalog';
 import type { Product, Category } from '@/types';
 import { JsonLd } from '@/components/seo/JsonLd';
-import { absoluteUrl, cleanDescription } from '@/lib/seo';
+import { absoluteUrl, cleanDescription, createPageMetadata } from '@/lib/seo';
 
 interface PageProps {
   params: Promise<{ slug: string }>;
@@ -26,14 +26,18 @@ export async function generateMetadata({ params, searchParams }: PageProps): Pro
     // fallback
   }
   if (!category) {
-    return { title: 'Category Not Found | Casaio', robots: { index: false, follow: false } };
+    return { title: 'Category Not Found', robots: { index: false, follow: false } };
   }
-  return {
-    title: `${category.name} Furniture & Decor`,
-    description: cleanDescription(category.description ?? `Shop ${category.name} furniture and decor from Casaio's curated collections.`),
-    alternates: { canonical: `/categories/${category.slug}` },
+  const title = `${category.name} Furniture & Decor`;
+  const description = cleanDescription(category.description || `Explore ${category.name} in Casaio's curated home collections.`);
+  return createPageMetadata({
+    title,
+    description,
+    path: `/categories/${category.slug}`,
+    image: category.imageUrl || undefined,
+    imageAlt: `${category.name} collection at Casaio`,
     robots: sort ? { index: false, follow: true } : undefined,
-  };
+  });
 }
 
 // Revalidate product listings every 10 minutes

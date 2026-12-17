@@ -3,12 +3,12 @@
 import React, { useState, useRef, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import dynamic from 'next/dynamic';
 import { Logo } from '@/components/common/Logo';
 import { useAuth } from '@/hooks/useAuth';
 import { useCart } from '@/hooks/useCart';
 import { useWishlist } from '@/hooks/useWishlist';
 import { Badge } from '@/components/ui/Badge';
-import { NotificationBell } from '@/components/layout/NotificationBell';
 import {
   Search,
   ShoppingBag,
@@ -21,6 +21,11 @@ import {
   LogOut,
   Package,
 } from 'lucide-react';
+
+const NotificationBell = dynamic(
+  () => import('@/components/layout/NotificationBell').then((module) => module.NotificationBell),
+  { loading: () => null },
+);
 
 export const StoreHeader: React.FC = () => {
   const router = useRouter();
@@ -46,14 +51,14 @@ export const StoreHeader: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const [navCategories] = useState([
+  const navCategories = [
     { name: 'All Products', href: '/products' },
     { name: 'Living Room', href: '/categories/living-room' },
     { name: 'Lighting', href: '/categories/lighting' },
     { name: 'Decor & Accents', href: '/categories/decor' },
     { name: 'Kitchen & Dining', href: '/categories/kitchen' },
-    { name: 'Bed & Bath', href: '/categories/bed-bath' },
-  ]);
+    { name: 'Bedroom', href: '/categories/bedroom' },
+  ];
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -139,7 +144,11 @@ export const StoreHeader: React.FC = () => {
             </Link>
 
             {/* In-App Notifications */}
-            <div className="hidden sm:block"><NotificationBell /></div>
+            <div className="hidden min-h-9 min-w-9 sm:block">
+              {isAuthenticated
+                ? <NotificationBell />
+                : <span aria-hidden="true" className="block h-9 w-9" />}
+            </div>
 
             {/* Auth / Account Dropdown */}
             {isAuthenticated && user ? (
@@ -277,7 +286,7 @@ export const StoreHeader: React.FC = () => {
             </Link>
           ))}
           <Link
-            href="/products?isFeatured=true"
+            href="/products?sort=featured"
             className="text-orange-700 font-semibold hover:text-orange-800 transition-colors py-1"
           >
             Curator&apos;s Choice
@@ -317,7 +326,7 @@ export const StoreHeader: React.FC = () => {
                   onClick={() => setIsMobileMenuOpen(false)}
                   className="block px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50 rounded-md"
                 >
-                  My Orders & Tracking
+                  My Orders & Status
                 </Link>
                 <Link
                   href="/account/wishlist"

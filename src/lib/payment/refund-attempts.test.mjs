@@ -54,6 +54,9 @@ function makeDb(initialOrder = {}) {
       doc(id) {
         return ref(`${path}/${id ?? `attempt-${++nextId}`}`);
       },
+      where(field, _operator, value) {
+        return { __queryType: path === 'shipments' ? 'shipments' : 'generic', path: `${path}?${field}=${value}`, value };
+      },
     };
   }
 
@@ -77,6 +80,11 @@ function makeDb(initialOrder = {}) {
         const transaction = {
           get: async (documentRef) => {
             assert.equal(hasWritten, false, `Firestore read after write: ${documentRef.path}`);
+            if (documentRef.__queryType === 'shipments') {
+              return { docs: [...records.entries()]
+                .filter(([path, data]) => path.startsWith('shipments/') && data?.orderId === documentRef.value)
+                .map(([path, data]) => ({ id: path.split('/').at(-1), data: () => copy(data) })) };
+            }
             if (documentRef.path.endsWith('/refundAttempts')) {
               const prefix = `${documentRef.path}/`;
               return { docs: [...records.entries()]
@@ -172,6 +180,47 @@ test('reserves one durable attempt and returns it for duplicate requests', async
   assert.equal(first.attempt.amount, 12_500);
   assert.equal(first.attempt.requestBodyJson, JSON.stringify(first.attempt.requestBody));
   assert.match(first.attempt.idempotencyKey, /^casaio-cancel-/);
+});
+
+test('admin cancellation attribution and reason are persisted without changing frozen provider request', async () => {
+  const harness = makeDb();
+  const result = await reserveCancellationRefundAttempt(orderId, customerId, harness.db, {
+    uid: 'active-admin', role: 'admin', reason: 'Duplicate order confirmed by customer support',
+  });
+  assert.equal(result.kind, 'reserved');
+  const order = harness.get(`orders/${orderId}`);
+  assert.equal(order.cancellationReason, 'Duplicate order confirmed by customer support');
+  assert.equal(order.cancellationActor.uid, 'active-admin');
+  assert.equal(order.cancellationActor.role, 'admin');
+  assert.ok(order.cancellationActor.recordedAt);
+  assert.equal(result.attempt.requestBody.notes.reason, 'Customer cancellation');
+});
+
+test('carrier-confirmed delivery blocks a new refund reservation even if order/item status is stale', async () => {
+  const harness = makeDb();
+  harness.set(`shipments/${orderId}-delivered`, {
+    orderId, status: 'delivered', carrierConfirmedDeliveredAt: '2026-12-01T00:00:00.000Z',
+  });
+  const result = await reserve(harness);
+  assert.equal(result.kind, 'ineligible');
+  assert.equal(harness.get(`orders/${orderId}`).payment.activeRefundAttemptId, undefined);
+  assert.equal(harness.paths().some((path) => path.includes('/refundAttempts/')), false);
+});
+
+test('carrier delivery arriving during a reserved refund prevents cancellation and inventory restoration', async () => {
+  const harness = makeDb();
+  const attemptId = await makeUnknownAttempt(harness);
+  const pending = await transitionRefundAttempt(orderId, attemptId, 'provider_identified', evidence({ status: 'pending' }), harness.db);
+  assert.equal(pending.kind, 'transitioned');
+  harness.set(`shipments/${orderId}-delivered`, {
+    orderId, status: 'delivered', carrierConfirmedDeliveredAt: '2026-12-01T00:00:00.000Z',
+  });
+  const result = await transitionRefundAttempt(orderId, attemptId, 'succeeded', evidence(), harness.db);
+  assert.equal(result.kind, 'reconciliation_required');
+  assert.equal(harness.get(`orders/${orderId}`).payment.status, 'refunded');
+  assert.equal(harness.get(`orders/${orderId}`).orderStatus, 'confirmed');
+  assert.equal(harness.get('products/product-refund-attempt-unit').stock, 1);
+  assert.equal(harness.get(`orders/${orderId}`).payment.reconciliationReason, 'carrier_delivery_before_refund_completion');
 });
 
 test('concurrent reservations converge on one attempt document', async () => {

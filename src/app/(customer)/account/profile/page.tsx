@@ -91,7 +91,7 @@ export default function ProfilePage() {
               </Badge>
             </div>
             <p className="text-[11px] text-zinc-500 mt-0.5">
-              Account status is active & verified for retail transactions.
+              Manage your Casaio account information and preferences here.
             </p>
           </div>
         </div>

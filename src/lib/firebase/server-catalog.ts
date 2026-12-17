@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { cache } from 'react';
 import { adminDb } from '@/lib/firebase/admin';
 import type { QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import type { Category, Product, ProductFilterParams } from '@/types';
@@ -16,14 +17,37 @@ export async function getPublicCategories(): Promise<Category[]> {
     .sort((a: Category, b: Category) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
 }
 
-export async function getPublicCategoryBySlug(slug: string): Promise<Category | null> {
+export async function getPublicCategorySitemapData() {
+  const snapshot = await adminDb.collection('categories')
+    .where('isActive', '==', true)
+    .select('slug', 'updatedAt')
+    .get();
+  return snapshot.docs.map((document) => ({
+    slug: document.get('slug') as string,
+    updatedAt: document.get('updatedAt') as string | undefined,
+  })).filter((category) => Boolean(category.slug));
+}
+
+export async function getPublicProductSitemapData() {
+  const snapshot = await adminDb.collection('products')
+    .where('status', '==', 'active')
+    .select('slug', 'updatedAt')
+    .get();
+  return snapshot.docs.map((document) => ({
+    slug: document.get('slug') as string,
+    updatedAt: document.get('updatedAt') as string | undefined,
+  })).filter((product) => Boolean(product.slug));
+}
+
+export const getPublicCategoryBySlug = cache(async (slug: string): Promise<Category | null> => {
   const snapshot = await adminDb.collection('categories')
     .where('slug', '==', slug)
     .limit(1)
     .get();
   if (snapshot.empty) return null;
-  return { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as Category;
-}
+  const category = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as Category;
+  return category.isActive ? category : null;
+});
 
 export async function getPublicProducts(): Promise<Product[]> {
   const snapshot = await adminDb.collection('products')
@@ -62,7 +86,7 @@ export async function getRelatedPublicProducts(categorySlug: string, excludeId: 
   return products.filter((product) => product.categorySlug === categorySlug && product.id !== excludeId).slice(0, count);
 }
 
-export async function getActiveProductBySlug(slug: string): Promise<Product | null> {
+export const getActiveProductBySlug = cache(async (slug: string): Promise<Product | null> => {
   const snapshot = await adminDb
     .collection('products')
     .where('slug', '==', slug)
@@ -72,4 +96,4 @@ export async function getActiveProductBySlug(slug: string): Promise<Product | nu
   if (snapshot.empty) return null;
   const product = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() } as Product;
   return product.status === 'active' ? toPublicProduct(product) : null;
-}
+});

@@ -1,9 +1,18 @@
+import type { Metadata } from 'next';
+
 export const SITE_NAME = 'Casaio';
 export const SITE_DESCRIPTION =
-  'Discover curated luxury furniture, architectural lighting, and artisanal home decor from verified workshops and suppliers.';
+  'Discover premium home decor, modern furniture, decorative lighting and artisan-inspired accessories at Casaio. Explore curated collections and shop online.';
+export const SITE_URL = 'https://casaio.in';
 
-const configuredOrigin = process.env.NEXT_PUBLIC_APP_URL?.trim();
-export const SITE_URL = (configuredOrigin || 'https://casaio.in').replace(/\/$/, '');
+interface PageMetadataOptions {
+  title: string;
+  description: string;
+  path: string;
+  image?: string;
+  imageAlt?: string;
+  robots?: Metadata['robots'];
+}
 
 export function absoluteUrl(path = '/') {
   return `${SITE_URL}${path.startsWith('/') ? path : `/${path}`}`;
@@ -11,7 +20,40 @@ export function absoluteUrl(path = '/') {
 
 export function cleanDescription(value: string, maxLength = 160) {
   const normalized = value.replace(/\s+/g, ' ').trim();
-  return normalized.length > maxLength ? `${normalized.slice(0, maxLength - 1).trimEnd()}…` : normalized;
+  return normalized.length > maxLength
+    ? `${normalized.slice(0, maxLength - 3).trimEnd()}...`
+    : normalized;
+}
+
+export function createPageMetadata({
+  title,
+  description,
+  path,
+  image = absoluteUrl('/casaio-logo.jpeg'),
+  imageAlt = `${SITE_NAME} home furnishings`,
+  robots,
+}: PageMetadataOptions): Metadata {
+  const socialTitle = `${title} | ${SITE_NAME}`;
+  return {
+    title,
+    description,
+    alternates: { canonical: path },
+    openGraph: {
+      title: socialTitle,
+      description,
+      url: absoluteUrl(path),
+      siteName: SITE_NAME,
+      type: 'website',
+      images: [{ url: image, alt: imageAlt }],
+    },
+    twitter: {
+      card: 'summary_large_image',
+      title: socialTitle,
+      description,
+      images: [image],
+    },
+    ...(robots ? { robots } : {}),
+  };
 }
 
 export function safeJsonLd(value: unknown) {

@@ -17,6 +17,15 @@ test('allows pending or confirmed orders with captured Razorpay payment and pend
   assert.equal(isCustomerCancellationEligible(order({ orderStatus: 'confirmed' })), true);
 });
 
+test('assignment alone remains cancellable until supplier work starts', () => {
+  for (const fulfillmentStatus of ['awaiting_assignment', 'assigned', 'rejected']) {
+    assert.equal(isCustomerCancellationEligible(order({ items: [{ fulfillmentStatus }] })), true);
+  }
+  for (const fulfillmentStatus of ['accepted', 'processing', 'packed', 'dispatched']) {
+    assert.equal(isCustomerCancellationEligible(order({ items: [{ fulfillmentStatus }] })), false);
+  }
+});
+
 test('allows unpaid COD orders before fulfillment starts', () => {
   assert.equal(isCustomerCancellationEligible(order({
     payment: { method: 'cod', status: 'pending' },

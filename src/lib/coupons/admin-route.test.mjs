@@ -2,6 +2,7 @@
 import test, { mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
+import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
 import { PATCH, POST } from '@/app/api/admin/coupons/route';
 
 beforeEach(() => mock.restoreAll());
@@ -20,6 +21,7 @@ function setup({ admin = true } = {}) {
   );
 
   mock.method(adminDb, 'collection', (name) => {
+    if (name === 'policyAcceptances') return currentPolicyAcceptanceCollection();
     if (name === 'users') {
       return {
         doc: (id) => ({

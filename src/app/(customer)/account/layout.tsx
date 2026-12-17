@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge';
 import {
   User,
   ShoppingBag,
+  RotateCcw,
   MapPin,
   Heart,
   Bell,
@@ -41,6 +42,7 @@ export default function AccountLayout({ children }: { children: React.ReactNode 
   const navItems = [
     { label: 'My Profile', href: '/account/profile', icon: User },
     { label: 'Order History', href: '/account/orders', icon: ShoppingBag },
+    { label: 'Return History', href: '/account/returns', icon: RotateCcw },
     { label: 'Saved Addresses', href: '/account/addresses', icon: MapPin },
     { label: 'Wishlist', href: '/account/wishlist', icon: Heart },
     { label: 'Notifications', href: '/account/notifications', icon: Bell },

@@ -15,14 +15,31 @@ const firebaseEmulatorConfiguration = resolveFirebaseEmulatorConfiguration({
 } satisfies FirebaseEmulatorEnvironment);
 export const isFirebaseEmulatorMode = firebaseEmulatorConfiguration.enabled;
 
-const defaultFirebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyFakeDevApiKeyForCasaioApp12345',
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || 'casaio-app.firebaseapp.com',
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'casaio-app',
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || 'casaio-app.appspot.com',
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '109876543210',
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || '1:109876543210:web:abcdef1234567890',
-};
+const confirmedFirebaseProjectId = 'casaio-f17ce';
+
+function requiredClientSetting(name: string, value: string | undefined) {
+  const normalized = value?.trim();
+  if (!normalized) {
+    throw new Error(`Missing required Firebase client setting: ${name}`);
+  }
+  return normalized;
+}
+
+function getDefaultFirebaseConfig() {
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() || confirmedFirebaseProjectId;
+  if (projectId !== confirmedFirebaseProjectId) {
+    throw new Error('Firebase client configuration must use the confirmed Casaio project.');
+  }
+
+  return {
+    apiKey: requiredClientSetting('NEXT_PUBLIC_FIREBASE_API_KEY', process.env.NEXT_PUBLIC_FIREBASE_API_KEY),
+    authDomain: requiredClientSetting('NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN', process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN),
+    projectId,
+    storageBucket: requiredClientSetting('NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET', process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET),
+    messagingSenderId: requiredClientSetting('NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID', process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID),
+    appId: requiredClientSetting('NEXT_PUBLIC_FIREBASE_APP_ID', process.env.NEXT_PUBLIC_FIREBASE_APP_ID),
+  };
+}
 const emulatorFirebaseConfig = {
   apiKey: 'demo-api-key',
   authDomain: 'demo-casaio-rules.firebaseapp.com',
@@ -31,7 +48,7 @@ const emulatorFirebaseConfig = {
   messagingSenderId: '000000000000',
   appId: '1:000000000000:web:casaio-emulator',
 };
-const firebaseConfig = firebaseEmulatorConfiguration.enabled ? emulatorFirebaseConfig : defaultFirebaseConfig;
+const firebaseConfig = firebaseEmulatorConfiguration.enabled ? emulatorFirebaseConfig : getDefaultFirebaseConfig();
 
 // Initialize Firebase App safely (singleton pattern)
 const app: FirebaseApp = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();

@@ -11,6 +11,7 @@ export type PaymentAttemptRefreshResult =
         orderNumber?: string;
         status: ActivePaymentAttemptStatus;
         retryAvailable: boolean;
+        launchClaimState?: string;
       };
     };
 
@@ -42,6 +43,7 @@ export function classifyPaymentAttemptRefresh(
       ...(typeof data.orderNumber === 'string' ? { orderNumber: data.orderNumber } : {}),
       status,
       retryAvailable: data.retryAvailable === true,
+      ...(typeof data.launchClaimState === 'string' ? { launchClaimState: data.launchClaimState } : {}),
     },
   };
 }

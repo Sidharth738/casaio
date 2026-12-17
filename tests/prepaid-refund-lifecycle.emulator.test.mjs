@@ -1,6 +1,6 @@
 import test, { after, before, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { createConnection } from 'node:net';
 import Module from 'node:module';
 import { resolve } from 'node:path';
@@ -138,8 +138,10 @@ Module._load = function (request, ...args) {
   return originalLoad.call(this, request, ...args);
 };
 
+const { CURRENT_POLICY_VERSIONS, getPolicyAcceptanceDocumentId } = await import('@/lib/auth/policy-acceptance');
 const { adminApp, adminAuth, adminDb } = await import('@/lib/firebase/admin');
 const { POST: cancelOrder } = await import('@/app/api/orders/[orderId]/cancel/route');
+const { recoverWebhookBatch } = await import('@/lib/payment/razorpay-webhook-processing');
 const { POST: paymentWebhook } = await import('@/app/api/payment/webhook/route');
 const { GET: paymentReconciliationGet, POST: paymentReconciliationPost } = await import('@/app/api/admin/payment-reconciliation/route');
 Module._resolveFilename = originalResolveFilename;
@@ -238,6 +240,12 @@ async function createFixture(t, { paymentStatus = 'captured', method = 'razorpay
       : { method: 'razorpay', status: paymentStatus, razorpayOrderId: `order_${suffix}`, razorpayPaymentId: paymentId },
   };
   const batch = adminDb.batch();
+  for (const uid of [customerId, adminId]) {
+    const policyRef = adminDb.collection('policyAcceptances').doc(getPolicyAcceptanceDocumentId(uid));
+    batch.set(policyRef, { uid, acceptedAt: new Date(), method: 'email_password',
+      termsVersion: CURRENT_POLICY_VERSIONS.terms, privacyVersion: CURRENT_POLICY_VERSIONS.privacy });
+    fixture.ownedDocuments.push([policyRef.path, policyRef]);
+  }
   batch.set(orderRef, order);
   batch.set(productRef, { stock: 4, salesCount: 1, status: 'active' });
   batch.set(userRef, { uid: customerId, role: 'customer', status: 'active' });
@@ -300,9 +308,16 @@ async function cancel(fixture) {
 }
 
 async function reconcile(fixture, attemptId, actionId = `reconcile_${randomUUID()}`) {
-  return paymentReconciliationPost(adminRequest(fixture, {
-    method: 'POST', body: { orderId: fixture.orderId, attemptId }, actionId,
-  }));
+  const previousApprover = process.env.CASAIO_FINANCE_APPROVER_UID;
+  process.env.CASAIO_FINANCE_APPROVER_UID = fixture.adminId;
+  try {
+    return await paymentReconciliationPost(adminRequest(fixture, {
+      method: 'POST', body: { orderId: fixture.orderId, attemptId }, actionId,
+    }));
+  } finally {
+    if (previousApprover === undefined) delete process.env.CASAIO_FINANCE_APPROVER_UID;
+    else process.env.CASAIO_FINANCE_APPROVER_UID = previousApprover;
+  }
 }
 
 async function refundEvent(fixture, event, overrides = {}) {
@@ -320,9 +335,10 @@ async function refundEvent(fixture, event, overrides = {}) {
   };
   const body = JSON.stringify({ event, payload: { refund: { entity } } });
   const signature = createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex');
+  const eventId = `evt_${createHash('sha256').update(body).digest('hex').slice(0, 32)}`;
   const request = new Request('http://localhost/api/payment/webhook', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-razorpay-signature': signature },
+    headers: { 'content-type': 'application/json', 'x-razorpay-signature': signature, 'x-razorpay-event-id': eventId },
     body,
   });
   activeFixture = fixture;
@@ -471,6 +487,16 @@ test('early, duplicate, contradictory, and mismatched webhook events preserve pe
   assert.equal((await refundEvent(fixture, 'refund.processed', { payment_id: 'pay_unrelated' })).status, 200);
   assert.equal((await readProduct(fixture)).stock, 4);
 
+  // Advance only this synthetic receipt's due time. Two independent workers compete.
+  const receipts = await adminDb.collection('razorpayWebhookEvents').where('entityIds.refundId', '==', 'rfnd_' + fixture.suffix).get();
+  const waiting = receipts.docs.find((row) => row.data().state === 'waiting_for_mapping' &&
+    row.data().normalizedPayload.refund.payment_id === fixture.paymentId);
+  assert.ok(waiting);
+  await waiting.ref.update({ testRecoveryAt: new Date(0) });
+  await Promise.all([recoverWebhookBatch('test'), recoverWebhookBatch('test')]);
+  const recovered = (await waiting.ref.get()).data();
+  assert.equal(recovered.generation, 2);
+  assert.equal(recovered.state, 'applied');
   assert.equal((await refundEvent(fixture, 'refund.processed')).status, 200);
   assert.equal((await refundEvent(fixture, 'refund.failed')).status, 200);
   const [order, attempt, product] = await Promise.all([

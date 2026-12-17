@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Heart, ShoppingBag, Zap, Check, ShieldCheck, Truck, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
@@ -8,6 +9,7 @@ import { Badge } from '@/components/ui/Badge';
 import { useCurrency } from '@/hooks/useCurrency';
 import { useCart } from '@/hooks/useCart';
 import { useWishlist } from '@/hooks/useWishlist';
+import { getTaxPresentation } from '@/lib/orders/tax-presentation';
 import type { Product, ProductVariant } from '@/types';
 
 interface ProductActionsProps {
@@ -15,7 +17,8 @@ interface ProductActionsProps {
 }
 
 export function ProductActions({ product }: ProductActionsProps) {
-  const { formatPrice } = useCurrency();
+  const { formatPrice, region } = useCurrency();
+  const taxPresentation = getTaxPresentation(region.code);
   const router = useRouter();
   const { addItem, openCart } = useCart();
   const { isInWishlist, toggleWishlist } = useWishlist();
@@ -112,7 +115,7 @@ export function ProductActions({ product }: ProductActionsProps) {
       </div>
 
       <p className="text-xs text-zinc-500">
-        Inclusive of all taxes. Free insured delivery across India.
+        {taxPresentation.productTaxLabel} Shipping is calculated at checkout. Orders are currently accepted for delivery within India; review the shipping charge and total before payment.
       </p>
 
       {/* Stock Status Indicator */}
@@ -236,7 +239,7 @@ export function ProductActions({ product }: ProductActionsProps) {
             leftIcon={<Zap className="w-4 h-4" />}
             className="w-full text-sm font-medium"
           >
-            Buy Now with Express
+            Buy Now
           </Button>
         </div>
 
@@ -247,29 +250,29 @@ export function ProductActions({ product }: ProductActionsProps) {
         )}
       </div>
 
-      {/* Trust & Guarantee Badges */}
+      {/* Product and order information */}
       <div className="pt-4 border-t border-zinc-200/80 space-y-3">
         <div className="flex items-start gap-3">
           <ShieldCheck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-zinc-900">Casaio Verified Artisan Guarantee</p>
-            <p className="text-[11px] text-zinc-500">Every consignment is inspected for finish quality and authentic materials prior to dispatch.</p>
+            <p className="text-xs font-semibold text-zinc-900">Product details</p>
+            <p className="text-[11px] text-zinc-500">Review the listed product information and selected options before ordering.</p>
           </div>
         </div>
 
         <div className="flex items-start gap-3">
           <Truck className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-zinc-900">White Glove Dropship Delivery</p>
-            <p className="text-[11px] text-zinc-500">Dispatched directly from the maker&apos;s workshop. Free door-to-door transit insurance included.</p>
+            <p className="text-xs font-semibold text-zinc-900">Delivery within India</p>
+            <p className="text-[11px] text-zinc-500">Shipping charges are shown at checkout. Delivery timing depends on the arrangements available for your address.</p>
           </div>
         </div>
 
         <div className="flex items-start gap-3">
           <RefreshCw className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
-            <p className="text-xs font-semibold text-zinc-900">7-Day Return Window</p>
-            <p className="text-[11px] text-zinc-500">No questions asked return pickup if damaged or not matching description.</p>
+            <p className="text-xs font-semibold text-zinc-900">Returns &amp; Refunds</p>
+            <p className="text-[11px] text-zinc-500">Return requests are due within 7 days of carrier-confirmed delivery and are reviewed for eligibility. See the <Link className="underline" href="/returns-refunds">Returns &amp; Refunds policy</Link>.</p>
           </div>
         </div>
       </div>

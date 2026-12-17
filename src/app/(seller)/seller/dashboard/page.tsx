@@ -69,9 +69,9 @@ export default function SellerDashboardPage() {
     const sellerItems = o.items.filter((i) => i.sellerId === user?.uid);
     sellerItems.forEach((i) => {
       grossSales += i.totalPrice;
-      if (i.fulfillmentStatus === 'pending' || i.fulfillmentStatus === 'processing') {
+      if (['assigned', 'accepted', 'processing', 'packed', 'pending'].includes(i.fulfillmentStatus)) {
         pendingShipmentsCount += 1;
-      } else if (i.fulfillmentStatus === 'shipped' || i.fulfillmentStatus === 'delivered') {
+      } else if (['dispatched', 'shipped', 'out_for_delivery', 'delivered'].includes(i.fulfillmentStatus)) {
         totalDispatchesCount += 1;
       }
     });

@@ -176,7 +176,7 @@ function checkoutRequestId() {
 function checkoutPayload({ requestId, productId, couponCode, addressSuffix = newId('addr') }) {
   return {
     checkoutRequestId: requestId,
-    paymentMethod: 'cod',
+    paymentMethod: 'razorpay',
     couponCode,
     customerDetails: { name: 'Local Emulator Customer', email: 'customer@example.invalid', phone: '+919876543210' },
     shippingAddress: {
@@ -257,9 +257,10 @@ function webhookRequest(payment) {
     payload: { payment: { entity: payment } },
   });
   const signature = createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(rawBody).digest('hex');
+  const eventId = `evt_${createHash('sha256').update(rawBody).digest('hex').slice(0, 32)}`;
   return {
     text: async () => rawBody,
-    headers: { get: (name) => name.toLowerCase() === 'x-razorpay-signature' ? signature : null },
+    headers: { get: (name) => name.toLowerCase() === 'x-razorpay-signature' ? signature : name.toLowerCase() === 'x-razorpay-event-id' ? eventId : null },
   };
 }
 
@@ -452,9 +453,10 @@ test('concurrent verification and webhook captures persist one payment and consu
   fakePayments.delete(paymentId);
 });
 
-test('concurrent COD delivery requests consume an existing reservation exactly once', async () => {
+test('concurrent prepaid delivery requests preserve the already-consumed coupon reservation', async () => {
   const fixture = await seedLifecycleOrder({
-    fulfillmentStatus: 'out_for_delivery', orderStatus: 'out_for_delivery', reservationState: 'awaiting_delivery',
+    paymentMethod: 'razorpay', paymentStatus: 'captured',
+    fulfillmentStatus: 'out_for_delivery', orderStatus: 'out_for_delivery', reservationState: 'consumed',
   });
   const params = Promise.resolve({ orderId: fixture.orderId });
   const [first, second] = await Promise.all([
@@ -492,7 +494,7 @@ test('concurrent COD cancellation requests release an existing reservation exact
   assert.equal((await firestoreValue(fixture.reservationRef)).state, 'released');
 });
 
-test('concurrent COD delivery attempt and cancellation from out-for-delivery preserve valid lifecycle state', async () => {
+test('legacy unpaid COD out-for-delivery orders cannot progress or be treated as paid', async () => {
   const fixture = await seedLifecycleOrder({
     fulfillmentStatus: 'out_for_delivery', orderStatus: 'out_for_delivery', reservationState: 'awaiting_delivery',
   });
@@ -502,17 +504,16 @@ test('concurrent COD delivery attempt and cancellation from out-for-delivery pre
     cancelOrder(sessionRequest(fixture.customerId), { params }),
   ]);
 
-  // Cancellation is already outside its allowed lifecycle window here; delivery
-  // is the only event that can validly transition this seeded state.
-  assert.equal(delivery.status, 200);
+  // A legacy COD order is retained, but cannot continue supplier fulfillment.
+  assert.equal(delivery.status, 400);
   assert.equal(cancellation.status, 409);
-  assert.equal((await firestoreValue(fixture.orderRef)).orderStatus, 'delivered');
+  assert.equal((await firestoreValue(fixture.orderRef)).orderStatus, 'out_for_delivery');
   assert.equal((await firestoreValue(fixture.orderRef)).cancellationStatus, 'none');
   assert.equal((await firestoreValue(fixture.usageRef)).occupiedCount, 1);
   assert.equal((await firestoreValue(fixture.reservationRef)).state, 'consumed');
 });
 
-test('concurrent COD fulfillment advancement and cancellation converge on a valid reservation state', async () => {
+test('legacy unpaid COD orders cannot start supplier work and can still be cancelled', async () => {
   const fixture = await seedLifecycleOrder({
     fulfillmentStatus: 'pending', orderStatus: 'confirmed', reservationState: 'awaiting_delivery',
   });
@@ -521,23 +522,16 @@ test('concurrent COD fulfillment advancement and cancellation converge on a vali
     updateFulfillment(fulfillmentRequest(fixture.sellerId, 'processing'), { params }),
     cancelOrder(sessionRequest(fixture.customerId), { params }),
   ]);
-  assert.ok(fulfillment.status === 200 || cancellation.status === 200);
+  assert.equal(fulfillment.status, 400);
+  assert.equal(cancellation.status, 200);
 
   const order = await firestoreValue(fixture.orderRef);
   const reservation = await firestoreValue(fixture.reservationRef);
   const usage = await firestoreValue(fixture.usageRef);
-  if (order.orderStatus === 'cancelled') {
-    assert.equal(order.cancellationStatus, 'completed');
-    assert.equal(reservation.state, 'released');
-    assert.equal(usage.occupiedCount, 0);
-    assert.ok(fulfillment.status !== 200);
-  } else {
-    assert.equal(order.orderStatus, 'confirmed');
-    assert.equal(order.items[0].fulfillmentStatus, 'processing');
-    assert.equal(reservation.state, 'awaiting_delivery');
-    assert.equal(usage.occupiedCount, 1);
-    assert.ok(cancellation.status !== 200);
-  }
+  assert.equal(order.orderStatus, 'cancelled');
+  assert.equal(order.cancellationStatus, 'completed');
+  assert.equal(reservation.state, 'released');
+  assert.equal(usage.occupiedCount, 0);
 });
 
 test('real Firestore transaction retry under a read conflict preserves both increments', async () => {

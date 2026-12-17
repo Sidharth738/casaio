@@ -4,6 +4,7 @@ import Module from 'node:module';
 import { resolve } from 'node:path';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
 import { getCouponUserUsageKey } from '@/lib/coupons/user-usage';
+import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
 
 const originalResolveFilename = Module._resolveFilename;
 Module._resolveFilename = function (request, ...args) {
@@ -19,6 +20,7 @@ test('COD cancellation releases its held coupon slot once', async () => {
   const couponId = 'coupon-stable-id';
   const usagePath = `couponUserUsage/${getCouponUserUsageKey(couponId, userId)}`;
   const reservationPath = `${usagePath}/reservations/${orderId}`;
+  let transactionQueue = Promise.resolve();
   const records = new Map([
     [`users/${userId}`, { role: 'customer', status: 'active' }],
     [`orders/${orderId}`, {
@@ -48,31 +50,40 @@ test('COD cancellation releases its held coupon slot once', async () => {
   });
 
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: userId, email: 'customer@example.invalid' }));
-  mock.method(adminDb, 'collection', (name) => ({ doc: (id) => ref(`${name}/${id}`) }));
-  mock.method(adminDb, 'runTransaction', async (callback) => {
-    const writes = [];
-    const result = await callback({
-      get: async (documentRef) => ({ exists: records.has(documentRef.path), data: () => structuredClone(records.get(documentRef.path)) }),
-      update: (documentRef, changes) => writes.push(() => {
-        const current = structuredClone(records.get(documentRef.path) || {});
-        for (const [field, value] of Object.entries(changes)) {
-          const pathParts = field.split('.');
-          let target = current;
-          for (const part of pathParts.slice(0, -1)) target = target[part] ??= {};
-          target[pathParts.at(-1)] = value;
-        }
-        records.set(documentRef.path, current);
-      }),
-      delete: (documentRef) => writes.push(() => records.delete(documentRef.path)),
+  mock.method(adminDb, 'collection', (name) => name === 'policyAcceptances'
+    ? currentPolicyAcceptanceCollection()
+    : ({ doc: (id) => ref(`${name}/${id}`), where: (field, operator, value) => ({ path: `${name}?${field}${operator}${value}` }) }));
+  mock.method(adminDb, 'runTransaction', (callback) => {
+    const execution = transactionQueue.then(async () => {
+      const writes = [];
+      const result = await callback({
+        get: async (documentRef) => documentRef.path.startsWith('shipments?')
+          ? { docs: [] }
+          : ({ exists: records.has(documentRef.path), data: () => structuredClone(records.get(documentRef.path)) }),
+        update: (documentRef, changes) => writes.push(() => {
+          const current = structuredClone(records.get(documentRef.path) || {});
+          for (const [field, value] of Object.entries(changes)) {
+            const pathParts = field.split('.');
+            let target = current;
+            for (const part of pathParts.slice(0, -1)) target = target[part] ??= {};
+            target[pathParts.at(-1)] = value;
+          }
+          records.set(documentRef.path, current);
+        }),
+        delete: (documentRef) => writes.push(() => records.delete(documentRef.path)),
+      });
+      writes.forEach((write) => write());
+      return result;
     });
-    writes.forEach((write) => write());
-    return result;
+    transactionQueue = execution.then(() => undefined, () => undefined);
+    return execution;
   });
 
   const request = { cookies: { get: (name) => name === 'casaio_session' ? { value: 'fake-session' } : undefined } };
   const params = Promise.resolve({ orderId });
-  const first = await POST(request, { params });
+  const [first, concurrent] = await Promise.all([POST(request, { params }), POST(request, { params })]);
   assert.equal(first.status, 200);
+  assert.equal(concurrent.status, 409);
   assert.equal(records.get(usagePath).occupiedCount, 0);
   assert.equal(records.get(reservationPath).state, 'released');
 

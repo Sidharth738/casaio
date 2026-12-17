@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
 import { Container } from '@/components/ui/Container';
+import { createPageMetadata } from '@/lib/seo';
 
-export const metadata: Metadata = {
+export const metadata: Metadata = createPageMetadata({
   title: 'Contact Casaio',
   description: 'Contact Casaio about an order or product question.',
-};
+  path: '/contact',
+});
 
 export default function ContactPage() {
   return (

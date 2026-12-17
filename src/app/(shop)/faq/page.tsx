@@ -1,11 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Container } from '@/components/ui/Container';
+import { createPageMetadata } from '@/lib/seo';
 
-export const metadata: Metadata = {
+export const metadata: Metadata = createPageMetadata({
   title: 'Frequently Asked Questions',
-  description: 'Get help with Casaio orders and products.',
-};
+  description: 'Find help with Casaio products and orders, or contact customer care for assistance.',
+  path: '/faq',
+  robots: { index: false, follow: true },
+});
 
 export default function FAQPage() {
   return (
@@ -20,7 +23,7 @@ export default function FAQPage() {
             please use the <Link className="font-semibold text-orange-700 underline" href="/contact">contact page</Link>.
           </p>
           <p>
-            To check an existing order, visit <Link className="font-semibold text-orange-700 underline" href="/track-order">Track Order</Link>.
+            To check an existing order, visit <Link className="font-semibold text-orange-700 underline" href="/track-order">Order Status</Link>.
           </p>
         </section>
       </article>

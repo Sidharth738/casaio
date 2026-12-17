@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Package,
   ShoppingBag,
+  WalletCards,
   Store,
   Clock,
   PlusCircle,
@@ -253,6 +254,7 @@ export default function SellerPortalLayout({
     { label: 'Overview', href: '/seller/dashboard', icon: LayoutDashboard },
     { label: 'Catalog & Products', href: '/seller/products', icon: Package },
     { label: 'Dropship Orders', href: '/seller/orders', icon: ShoppingBag },
+    { label: 'Earnings & Settlements', href: '/seller/settlements', icon: WalletCards },
     { label: 'Store Profile', href: '/seller/profile', icon: Store },
   ];
 

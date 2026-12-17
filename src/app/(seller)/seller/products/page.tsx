@@ -19,10 +19,12 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { formatCurrency } from '@/lib/utils';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
+import { ProductShippingReadiness, type ProductShippingReadinessSummary } from '@/components/product/ProductShippingReadiness';
 
 export default function SellerProductsPage() {
   const { user } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
+  const [shippingReadiness, setShippingReadiness] = useState<Record<string, ProductShippingReadinessSummary>>({});
   const [isFetched, setIsFetched] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'draft' | 'low_stock'>('all');
@@ -42,6 +44,16 @@ export default function SellerProductsPage() {
       .finally(() => {
         if (isMounted) setIsFetched(true);
       });
+
+    fetch('/api/shipping/product-readiness')
+      .then(async (response) => {
+        if (!response.ok) throw new Error('Shipping readiness is unavailable.');
+        return response.json();
+      })
+      .then((data: { readiness?: Record<string, ProductShippingReadinessSummary> }) => {
+        if (isMounted && data.readiness) setShippingReadiness(data.readiness);
+      })
+      .catch(() => {});
 
     return () => {
       isMounted = false;
@@ -191,6 +203,7 @@ export default function SellerProductsPage() {
                   <th className="py-3.5 px-4">Price</th>
                   <th className="py-3.5 px-4">Stock</th>
                   <th className="py-3.5 px-4">Status</th>
+                  <th className="py-3.5 px-4">Package & Shipping</th>
                   <th className="py-3.5 px-4">Sales</th>
                   <th className="py-3.5 px-4 text-right sm:pr-6">Actions</th>
                 </tr>
@@ -278,6 +291,10 @@ export default function SellerProductsPage() {
                         >
                           {p.status.replace(/_/g, ' ')}
                         </Badge>
+                      </td>
+
+                      <td className="py-4 px-4">
+                        <ProductShippingReadiness product={p} readiness={shippingReadiness[p.id]} />
                       </td>
 
                       {/* Sales */}

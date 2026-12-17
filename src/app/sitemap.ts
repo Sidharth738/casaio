@@ -1,5 +1,5 @@
 import type { MetadataRoute } from 'next';
-import { getPublicCategories, getPublicProducts } from '@/lib/firebase/server-catalog';
+import { getPublicCategorySitemapData, getPublicProductSitemapData } from '@/lib/firebase/server-catalog';
 import { absoluteUrl } from '@/lib/seo';
 
 const SITEMAP_DATA_TIMEOUT_MS = 5_000;
@@ -23,60 +23,43 @@ async function withTimeout<T>(operation: Promise<T>): Promise<T> {
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const now = new Date();
-
-  // ── Static routes ─────────────────────────────────────────────────────────
   const staticRoutes: MetadataRoute.Sitemap = [
-    {
-      url: absoluteUrl('/'),
-      lastModified: now,
-      changeFrequency: 'daily',
-      priority: 1,
-    },
-    {
-      url: absoluteUrl('/products'),
-      lastModified: now,
-      changeFrequency: 'daily',
-      priority: 0.9,
-    },
-    {
-      url: absoluteUrl('/categories'),
-      lastModified: now,
-      changeFrequency: 'weekly',
-      priority: 0.8,
-    },
+    { url: absoluteUrl('/'), changeFrequency: 'daily', priority: 1 },
+    { url: absoluteUrl('/products'), changeFrequency: 'daily', priority: 0.9 },
+    { url: absoluteUrl('/categories'), changeFrequency: 'weekly', priority: 0.8 },
+    { url: absoluteUrl('/contact'), changeFrequency: 'yearly', priority: 0.4 },
+    { url: absoluteUrl('/shipping-policy'), changeFrequency: 'yearly', priority: 0.4 },
+    { url: absoluteUrl('/returns-refunds'), changeFrequency: 'yearly', priority: 0.4 },
   ];
 
   // Firebase is not available in the build container. Static routes remain
   // valid and the dynamic entries are generated on the first runtime request.
   if (process.env.NEXT_PHASE === 'phase-production-build') return staticRoutes;
 
-  // ── Dynamic category routes ────────────────────────────────────────────────
   let categoryRoutes: MetadataRoute.Sitemap = [];
   try {
-    const categories = await withTimeout(getPublicCategories());
-    categoryRoutes = categories.map((cat) => ({
-      url: absoluteUrl(`/categories/${cat.slug}`),
-      lastModified: cat.updatedAt ? new Date(cat.updatedAt) : now,
-      changeFrequency: 'weekly' as const,
+    const categories = await withTimeout(getPublicCategorySitemapData());
+    categoryRoutes = categories.map((category) => ({
+      url: absoluteUrl(`/categories/${category.slug}`),
+      ...(category.updatedAt ? { lastModified: new Date(category.updatedAt) } : {}),
+      changeFrequency: 'weekly',
       priority: 0.7,
     }));
   } catch {
-    // Gracefully degrade — Firestore unavailable during build
+    // Keep the public static routes available if Firestore is temporarily unavailable.
   }
 
-  // ── Dynamic product routes ─────────────────────────────────────────────────
   let productRoutes: MetadataRoute.Sitemap = [];
   try {
-    const products = await withTimeout(getPublicProducts());
+    const products = await withTimeout(getPublicProductSitemapData());
     productRoutes = products.map((product) => ({
       url: absoluteUrl(`/products/${product.slug}`),
-      lastModified: product.updatedAt ? new Date(product.updatedAt) : now,
-      changeFrequency: 'weekly' as const,
+      ...(product.updatedAt ? { lastModified: new Date(product.updatedAt) } : {}),
+      changeFrequency: 'weekly',
       priority: 0.8,
     }));
   } catch {
-    // Gracefully degrade — Firestore unavailable during build
+    // Keep the public static routes available if Firestore is temporarily unavailable.
   }
 
   return [...staticRoutes, ...categoryRoutes, ...productRoutes];

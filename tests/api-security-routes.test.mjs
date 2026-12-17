@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test, { afterEach, beforeEach, mock } from 'node:test';
 import Module from 'node:module';
 import { resolve } from 'node:path';
+import { NextRequest } from 'next/server';
+import { CURRENT_POLICY_VERSIONS, getPolicyAcceptanceDocumentId } from '@/lib/auth/policy-acceptance';
 
 Object.assign(process.env, {
   NODE_ENV: 'test',
@@ -32,7 +34,17 @@ function mediaRequest(fileId, session = 'session') {
 }
 
 function routeRequest(body, headers = {}) {
-  return new Request('http://example.test/api', { method: 'POST', headers, body });
+  return new NextRequest('http://example.test/api', { method: 'POST', headers, body });
+}
+
+function uploadRequest(file, session = 'session') {
+  const form = new FormData();
+  form.append('file', file);
+  return new NextRequest('http://example.test/api/telegram/upload', {
+    method: 'POST',
+    headers: session ? { cookie: `casaio_session=${session}` } : undefined,
+    body: form,
+  });
 }
 
 beforeEach(() => {
@@ -46,14 +58,27 @@ beforeEach(() => {
   process.env.TELEGRAM_BOT_TOKEN = 'test-token';
   process.env.TELEGRAM_CHAT_ID = 'test-chat';
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: currentUser?.uid || 'unknown', email: 'test@example.invalid' }));
-  mock.method(adminDb, 'collection', (name) => ({
-    doc: (id) => ({ get: async () => ({ exists: Boolean(currentUser), data: () => currentUser }) }),
+  mock.method(adminDb, 'collection', (name) => name === 'policyAcceptances'
+    ? ({ doc: (id) => ({ get: async () => ({
+        exists: Boolean(currentUser) && id === getPolicyAcceptanceDocumentId(currentUser.uid),
+        data: () => ({
+          termsVersion: CURRENT_POLICY_VERSIONS.terms,
+          privacyVersion: CURRENT_POLICY_VERSIONS.privacy,
+        }),
+      }) }) })
+    : ({
+    doc: (id) => ({
+      get: async () => ({
+        exists: Boolean(currentUser),
+        data: () => name === 'users' ? currentUser : { ...currentUser, uid: id },
+      }),
+    }),
     where: () => ({ get: async () => ({ docs: products.filter((product) => !currentUser || currentUser.role === 'admin' || product.sellerId === currentUser.uid).map((data) => ({ data: () => data })) }) }),
     get: async () => ({ docs: products.map((data) => ({ data: () => data })) }),
   }));
   mock.method(globalThis, 'fetch', async (...args) => {
     fetchCalls.push(args);
-    return new Response(JSON.stringify({ ok: true, result: { file_path: 'photos/test.jpg' } }), { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    return new Response(JSON.stringify({ ok: true, result: { file_path: 'photos/test.jpg', photo: [{ file_id: 'telegram-file-123' }] } }), { status: 200, headers: { 'content-type': 'image/jpeg' } });
   });
 });
 
@@ -82,7 +107,22 @@ test('Telegram media allows linked seller/admin media with private caching', asy
 
 test('upload and contact reject requests before outbound side effects', async () => {
   currentUser = null;
-  assert.equal((await uploadPost(routeRequest(new Uint8Array(), { 'content-type': 'multipart/form-data; boundary=bad' }))).status, 403);
+  assert.equal((await uploadPost(uploadRequest(new File([new Uint8Array([0xff, 0xd8, 0xff])], 'photo.jpg', { type: 'image/jpeg' }), null))).status, 403);
   assert.equal((await contactPost(routeRequest('{"email":"bad"}', { 'content-type': 'text/plain' }))).status, 415);
   assert.equal(fetchCalls.length, 0);
+});
+
+test('Telegram upload accepts an authenticated seller with current policy acceptance and returns the uploaded file ID', async () => {
+  currentUser = { uid: 'seller-one', role: 'seller', status: 'active' };
+  const response = await uploadPost(uploadRequest(
+    new File([new Uint8Array([0xff, 0xd8, 0xff, 0x00])], 'photo.jpg', { type: 'image/jpeg' }),
+  ));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    fileId: 'telegram-file-123',
+    mediaType: 'image',
+    url: '/api/telegram/media?fileId=telegram-file-123',
+  });
+  assert.equal(fetchCalls.length, 1);
+  assert.match(fetchCalls[0][0], /\/sendPhoto$/);
 });

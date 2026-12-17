@@ -89,7 +89,7 @@ export default function SellerRegisterPage() {
                 Partner with Casaio
               </h1>
               <p className="text-xs text-zinc-500">
-                Apply for a verified dropshipping storefront. Gain direct access to our affluent design-conscious customer base nationwide.
+                Apply to open a seller storefront on Casaio.
               </p>
             </div>
 

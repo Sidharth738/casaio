@@ -32,6 +32,23 @@ test('unresolved attempts remain active and cannot be retried unless the API all
   });
 });
 
+test('authorized launch claim remains visible so checkout can explain pending reconciliation', () => {
+  assert.deepEqual(classifyPaymentAttemptRefresh(true, 200, {
+    active: true,
+    status: 'pending',
+    retryAvailable: false,
+    launchClaimState: 'launch_authorized',
+  }), {
+    kind: 'active',
+    attempt: {
+      orderId: '',
+      status: 'pending',
+      retryAvailable: false,
+      launchClaimState: 'launch_authorized',
+    },
+  });
+});
+
 test('inactive result preserves the guard if a previously known order cannot be checked', () => {
   assert.equal(resolveInactiveAttemptRefresh(undefined, null), 'inactive');
   assert.equal(resolveInactiveAttemptRefresh('synthetic-order', 'confirmed'), 'recovered');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { resolve } from 'node:path';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
+import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
 
 const originalResolveFilename = Module._resolveFilename;
 Module._resolveFilename = function (request, ...args) {
@@ -60,9 +61,10 @@ beforeEach(() => {
     authCalls.push(['setCustomUserClaims', uid, claims]);
     if (options.failClaims) throw Object.assign(new Error('private claims detail'), { code: 'auth/internal-error' });
   });
-  mock.method(adminDb, 'collection', (name) => ({
-    doc: (id = `generated-${auditEntries.length + 1}`) => makeRef(name, id),
-  }));
+  mock.method(adminDb, 'collection', (name) => {
+    if (name === 'policyAcceptances') return currentPolicyAcceptanceCollection();
+    return { doc: (id = `generated-${auditEntries.length + 1}`) => makeRef(name, id) };
+  });
   mock.method(adminDb, 'runTransaction', async (callback) => {
     const writes = [];
     const transaction = {
@@ -126,9 +128,10 @@ test('non-admin and suspended requesters are rejected without modifying the targ
   mock.restoreAll();
   documents.set(`users/${actorUid}`, { uid: actorUid, role: 'admin', status: 'suspended' });
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: actorUid }));
-  mock.method(adminDb, 'collection', (name) => ({
-    doc: (id) => makeRef(name, id),
-  }));
+  mock.method(adminDb, 'collection', (name) => {
+    if (name === 'policyAcceptances') return currentPolicyAcceptanceCollection();
+    return { doc: (id) => makeRef(name, id) };
+  });
   const suspended = await POST(request({ targetUid, role: 'admin' }));
   assert.equal(suspended.status, 403);
   assert.equal(documents.get(`users/${targetUid}`).role, 'customer');

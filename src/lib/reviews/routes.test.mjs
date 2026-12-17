@@ -1,6 +1,7 @@
 import test, { mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
+import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
 import { POST as submitReview } from '@/app/api/reviews/create/route';
 import { POST as moderateReview } from '@/app/api/admin/reviews/[id]/route';
 
@@ -30,7 +31,9 @@ function setup(initialReviews = []) {
     .filter(([path, data]) => path.startsWith(`${collectionName}/`) &&
       filters.every(([field, value]) => data[field] === value))
     .map(([path, data]) => ({ id: path.split('/')[1], ref: documentRef(collectionName, path.split('/')[1]), data: () => data }));
-  const collection = (name) => ({
+  const collection = (name) => name === 'policyAcceptances'
+    ? currentPolicyAcceptanceCollection()
+    : ({
     doc: (id) => documentRef(name, id || `review-${++generatedId}`),
     add: async (data) => {
       const ref = documentRef(name, `review-${++generatedId}`);

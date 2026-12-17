@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/Input';
 import { Mail, Lock, Eye, EyeOff, AlertCircle, Loader2 } from 'lucide-react';
 import { isFirebaseEmulatorMode } from '@/lib/firebase/client';
 import { getVerificationActionLabel, getVerificationDeliveryMessage, getVerificationPendingInstructions, type VerificationDelivery } from '@/lib/auth/verification-delivery';
+import { CURRENT_POLICY_VERSIONS } from '@/lib/auth/policy-acceptance';
 
 function LoginForm() {
   const router = useRouter();
@@ -18,7 +19,7 @@ function LoginForm() {
   const redirect = getSafeRedirect(requestedRedirect);
   const hasRequestedRedirect = Boolean(requestedRedirect && (redirect !== '/' || requestedRedirect === '/'));
 
-  const { loginWithEmail, loginWithGoogle, resendVerificationEmail } = useAuth();
+  const { loginWithEmail, loginWithGoogle, completePolicyAcceptance, policyAcceptanceRequired, resendVerificationEmail } = useAuth();
   const emailVerified = searchParams.get('verified') === '1';
 
   const [email, setEmail] = useState('');
@@ -30,6 +31,7 @@ function LoginForm() {
   const [isResending, setIsResending] = useState(false);
   const [resendMessage, setResendMessage] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [policyAcknowledged, setPolicyAcknowledged] = useState(false);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -58,6 +60,8 @@ function LoginForm() {
         setNeedsVerification(true);
         const delivery = (err as { verificationDelivery?: VerificationDelivery }).verificationDelivery;
         setResendCooldown(delivery && delivery !== 'failed' ? 60 : 0);
+      } else if (code === 'auth/policy-acceptance-required') {
+        setError('Your account exists, but policy acknowledgement is missing. Review both policies and acknowledge them below to continue.');
       } else if (code === 'auth/profile-initialization-failed' || code === 'auth/session-creation-failed') {
         setError((err as Error).message);
       } else {
@@ -109,7 +113,9 @@ function LoginForm() {
       role = await loginWithGoogle();
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code !== 'auth/popup-closed-by-user') {
+      if (code === 'auth/policy-acceptance-required') {
+        setError('Your account exists, but policy acknowledgement is missing. Review both policies and acknowledge them below to continue.');
+      } else if (code !== 'auth/popup-closed-by-user') {
         setError((err as Error).message || 'Google sign-in was interrupted. Please try again.');
       }
       setIsLoading(false);
@@ -120,6 +126,24 @@ function LoginForm() {
       router.push(hasRequestedRedirect ? redirect : getRoleHome(role));
     } catch {
       setError('You are signed in, but we could not open the next page. Please use the site navigation to continue.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handlePolicyRecovery = async () => {
+    setError(null);
+    if (!policyAcknowledged) {
+      setError('Please acknowledge the current Terms of Service and Privacy Policy to continue.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const role = await completePolicyAcceptance(true);
+      router.push(hasRequestedRedirect ? redirect : getRoleHome(role));
+    } catch (cause: unknown) {
+      setError((cause as Error).message || 'We could not save your policy acknowledgement. Please try again.');
     } finally {
       setIsLoading(false);
     }
@@ -137,6 +161,31 @@ function LoginForm() {
           <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
           <span>{error}</span>
         </div>
+      )}
+
+      {policyAcceptanceRequired && (
+        <section className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950" aria-live="polite">
+          <h3 className="font-semibold">Complete policy acknowledgement</h3>
+          <p className="text-xs leading-5">
+            Your account is signed in, but Casaio has no record for the current policy revisions. Acknowledge both policies to continue to protected account features.
+          </p>
+          <div className="flex items-start gap-2">
+            <input
+              id="login-policy-acknowledgement"
+              type="checkbox"
+              checked={policyAcknowledged}
+              onChange={(event) => setPolicyAcknowledged(event.target.checked)}
+              aria-required="true"
+              className="mt-0.5 rounded border-amber-400 text-orange-600 focus:ring-orange-500"
+            />
+            <label htmlFor="login-policy-acknowledgement" className="text-xs leading-5">
+              I accept the <Link href="/terms" className="font-semibold underline">Terms of Service</Link> (revision {CURRENT_POLICY_VERSIONS.terms}) and acknowledge the <Link href="/privacy" className="font-semibold underline">Privacy Policy</Link> (revision {CURRENT_POLICY_VERSIONS.privacy}).
+            </label>
+          </div>
+          <Button type="button" onClick={handlePolicyRecovery} isLoading={isLoading}>
+            Acknowledge and continue
+          </Button>
+        </section>
       )}
 
       {needsVerification && (

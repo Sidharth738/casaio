@@ -15,10 +15,17 @@ service cloud.firestore {
 
     function isAuthenticated() {
       return request.auth != null &&
+        hasCurrentPolicyAcceptance() &&
         request.auth.token.email_verified == true && (
         !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
         getUserData().status != 'suspended'
       );
+    }
+
+    // Keep these revision identifiers aligned with src/lib/auth/policy-acceptance.ts.
+    function hasCurrentPolicyAcceptance() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/policyAcceptances/$(request.auth.uid + '__terms-2026-12-02__privacy-2026-12-02'));
     }
 
     function isOwner(userId) {
@@ -38,6 +45,7 @@ service cloud.firestore {
       // access admin data without email verification; other roles still need
       // a verified email through isAuthenticated().
       return request.auth != null &&
+        hasCurrentPolicyAcceptance() &&
         getUserData().role == 'admin' &&
         getUserData().status != 'suspended';
     }
@@ -91,9 +99,15 @@ service cloud.firestore {
         request.resource.data.diff(resource.data)
           .affectedKeys()
           .hasOnly(['displayName', 'phoneNumber', 'photoURL', 'defaultShippingAddressId', 'updatedAt'])
-      ) || isAdmin();
+      ) || (
+        isAdmin() &&
+        !request.resource.data.diff(resource.data)
+          .affectedKeys()
+          .hasAny(['policyAcceptance'])
+      );
 
       allow delete: if isAdmin();
+
     }
 
     // =========================================================================
@@ -159,6 +173,11 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Packaging definitions are managed only by authenticated server routes.
+    match /packagingProfiles/{profileId} {
+      allow read, write: if false;
+    }
+
     // =========================================================================
     // Shopping Carts
     // =========================================================================
@@ -222,6 +241,17 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isAdmin();
+
+      // Assignment and supplier-action audits contain internal actor and reason data.
+      match /assignmentHistory/{eventId} {
+        allow read: if isAdmin();
+        allow write: if false;
+      }
+
+      match /fulfillmentHistory/{eventId} {
+        allow read: if isAdmin();
+        allow write: if false;
+      }
     }
 
     // =========================================================================
@@ -279,11 +309,82 @@ service cloud.firestore {
       allow create, delete: if isAdmin();
     }
 
+    // Customer notification email outbox data and recipient addresses are server-only.
+    match /notificationEmailOutbox/{outboxId} {
+      allow read, write: if false;
+    }
+
     // Contact submissions are created by the trusted contact API and managed
     // only by authenticated administrators.
     match /contactMessages/{messageId} {
       allow read, update, delete: if isAdmin();
       allow create: if false;
+    }
+
+    // Carrier integrations are written only by authenticated server routes.
+    // Provider events, pickup mappings, and item shipment claims are private.
+    match /shipments/{shipmentId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+    match /supplierPickupMappings/{supplierId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+    match /shipmentItemClaims/{claimId} { allow read, write: if false; }
+
+    // Return cases, selected units, immutable events, and unit claims are
+    // server-owned. Customer/admin APIs perform authorization because Admin
+    // SDK access does not pass through these client rules.
+    match /returnRequests/{returnId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+    match /returnUnitClaims/{claimId} { allow read, write: if false; }
+
+    // Shipping quotes contain pickup and courier details; consumption is an immutable server-only claim.
+    match /shippingQuotes/{quoteId} { allow read, write: if false; }
+    match /shippingQuoteConsumptions/{quoteId} { allow read, write: if false; }
+    match /shippingQuoteContexts/{contextId} { allow read, write: if false; }
+
+    // Signed Razorpay webhook receipts, normalized evidence, processing history,
+    // and event-ID conflicts are private server-owned records.
+    match /razorpayWebhookEvents/{eventId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+    match /razorpayWebhookEventConflicts/{conflictId} { allow read, write: if false; }
+
+    // Recovery and operator review audit data are server-created and immutable to clients.
+    match /razorpayWebhookEffects/{effectId} { allow read, write: if false; }
+    match /webhookRecoveryInvocations/{invocationId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+    match /webhookInboxReviewState/{eventKey} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+
+    // Manual refund cases, provider evidence links, and immutable finance
+    // activity are accessible only through server-authorized APIs.
+    match /manualRefundCases/{caseId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+    match /manualRefundProviderFacts/{factId} { allow read, write: if false; }
+
+    // Supplier wholesale snapshots, earning balances, settlement records, and
+    // their audit histories are server-only financial records. Supplier access
+    // is exposed through an ownership-checked projection API.
+    match /orderItemFinanceSnapshots/{snapshotId} { allow read, write: if false; }
+    match /supplierEarnings/{earningId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
+    }
+    match /supplierSettlements/{settlementId} {
+      allow read, write: if false;
+      match /{nested=**} { allow read, write: if false; }
     }
 
     // =========================================================================

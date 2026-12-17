@@ -1,4 +1,6 @@
+import 'server-only';
 import nodemailer from 'nodemailer';
+import { absoluteUrl } from '@/lib/seo';
 
 export const CONTACT_EMAIL = 'casaio.official@gmail.com';
 
@@ -31,6 +33,29 @@ function createTransporter() {
       socketTimeout: 20000,
     }),
   };
+}
+
+export function isContactEmailConfigured() {
+  return Boolean(process.env.CONTACT_EMAIL_USER && process.env.CONTACT_EMAIL_APP_PASSWORD);
+}
+
+export async function sendCustomerLifecycleEmail(input: {
+  to: string; subject: string; message: string; path: string;
+}): Promise<boolean> {
+  const { user, transporter } = createTransporter();
+  const safePath = input.path.startsWith('/') && !input.path.startsWith('//') ? input.path : '/account/orders';
+  const link = absoluteUrl(safePath);
+  const subject = input.subject.replace(/[\r\n]/g, ' ').slice(0, 160);
+  const message = input.message.slice(0, 1000);
+  const info = await transporter.sendMail({
+    from: `Casaio <${user}>`,
+    to: input.to,
+    replyTo: CONTACT_EMAIL,
+    subject,
+    text: `Hello,\n\n${message}\n\nView your Casaio account: ${link}\n\nCasaio Support`,
+    html: `<p>Hello,</p><p>${escapeHtml(message).replaceAll('\n', '<br>')}</p><p><a href="${escapeHtml(link)}">View your Casaio account</a></p><p>Casaio Support</p>`,
+  });
+  return Array.isArray(info.accepted) && info.accepted.some((address) => String(address).toLowerCase() === input.to.toLowerCase());
 }
 
 export async function sendContactNotification({ name, email, message }: { name: string; email: string; message: string }) {

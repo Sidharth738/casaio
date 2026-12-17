@@ -9,6 +9,7 @@ import {
 } from './checkout-validation.js';
 import { calculateItemsSubtotal, paiseToRupees, rupeesToPaise } from './money.js';
 import { validateCouponDefinition } from '../coupons/definition.mjs';
+import { INITIAL_LAUNCH_COUNTRIES, INITIAL_LAUNCH_COUNTRY_CODES } from '../currency.js';
 
 test('validateShippingAddress: rejects missing address or non-object', () => {
   assert.equal(validateShippingAddress(null).isValid, false);
@@ -24,6 +25,7 @@ test('validateShippingAddress: rejects when required fields are missing or blank
     city: 'Jaipur',
     state: 'Rajasthan',
     postalCode: '302001',
+    country: 'India',
   };
 
   assert.equal(validateShippingAddress({ ...base, fullName: '' }).isValid, false);
@@ -34,7 +36,7 @@ test('validateShippingAddress: rejects when required fields are missing or blank
   assert.equal(validateShippingAddress({ ...base, postalCode: '' }).isValid, false);
 });
 
-test('validateShippingAddress: accepts complete address and normalizes default country', () => {
+test('validateShippingAddress: accepts India code and stores the canonical country and phone', () => {
   const result = validateShippingAddress({
     fullName: '  Jane Doe  ',
     phoneNumber: '9876543210',
@@ -42,12 +44,48 @@ test('validateShippingAddress: accepts complete address and normalizes default c
     city: 'Jaipur',
     state: 'Rajasthan',
     postalCode: '302001',
+    country: 'IN',
   });
 
   assert.equal(result.isValid, true);
   assert.equal(result.cleanAddress?.fullName, 'Jane Doe');
   assert.equal(result.cleanAddress?.addressLine1, 'Flat 4B, Heritage Enclave');
   assert.equal(result.cleanAddress?.country, 'India');
+  assert.equal(result.cleanAddress?.phoneNumber, '+919876543210');
+});
+
+test('validateShippingAddress: accepts the sole approved India launch country', () => {
+  assert.deepEqual(INITIAL_LAUNCH_COUNTRY_CODES, ['IN']);
+  for (const country of INITIAL_LAUNCH_COUNTRIES) {
+    const result = validateShippingAddress({
+      fullName: 'Jane Doe',
+      phoneNumber: '+91 9876543210',
+      addressLine1: '12 Market Street',
+      city: 'Jaipur',
+      state: 'Rajasthan',
+      postalCode: '302001',
+      country: country.name,
+    });
+    assert.equal(result.isValid, true, `${country.code} should be accepted: ${result.error}`);
+    assert.equal(result.cleanAddress?.country, country.name);
+  }
+});
+
+test('validateShippingAddress: rejects international and other unsupported or missing countries', () => {
+  const address = {
+    fullName: 'Jane Doe',
+    phoneNumber: '+965 55512345',
+    addressLine1: '12 Market Street',
+    city: 'Kuwait City',
+    state: 'Capital Governorate',
+    postalCode: '12345',
+  };
+
+  for (const country of ['Kuwait', 'KW', 'Portugal', 'GB', 'United Kingdom', 'AE', '']) {
+    const result = validateShippingAddress({ ...address, country });
+    assert.equal(result.isValid, false, `${country || '(missing country)'} must be rejected`);
+    assert.match(result.error || '', /not available for the initial launch/);
+  }
 });
 
 test('validatePurchasableProduct: rejects missing or null product data', () => {
@@ -108,6 +146,21 @@ test('validatePurchasableProduct: ignores tampered client prices and uses authen
 
   // Verify wholesale cost is never exposed on OrderItem
   assert.equal('costPerItem' in (res.verifiedItem || {}), false);
+});
+
+test('validatePurchasableProduct snapshots private package data and ignores client package values', () => {
+  const packageDimensions = { weightKg: 0.6, lengthCm: 20, widthCm: 12, heightCm: 8 };
+  const product = {
+    title: 'Packed bowl', slug: 'packed-bowl', price: 100, stock: 3, status: 'active', sellerId: 'seller-one',
+    packageDimensions,
+  };
+  const result = validatePurchasableProduct(product, {
+    productId: 'bowl', quantity: 2,
+    packageDimensions: { weightKg: 99, lengthCm: 99, widthCm: 99, heightCm: 99 },
+  });
+  assert.equal(result.isValid, true);
+  assert.deepEqual(result.verifiedItem?.packageDimensions, packageDimensions);
+  assert.equal(validatePurchasableProduct({ ...product, packageDimensions: { ...packageDimensions, weightKg: 0 } }, { productId: 'bowl', quantity: 1 }).isValid, false);
 });
 
 test('validatePurchasableProduct: requires variant when product has variants', () => {
@@ -342,6 +395,14 @@ test('currency conversion rounds deterministically to paise', () => {
   assert.equal(rupeesToPaise(1.005), 101);
   assert.equal(rupeesToPaise(10.004), 1000);
   assert.equal(paiseToRupees(101), 1.01);
+});
+
+test('authoritative shipping estimate is added to payable total without changing item tax calculation', () => {
+  const result = calculateAuthoritativePricing(1180, null, 75.25);
+  assert.equal(result.pricing.subtotal, 1180);
+  assert.equal(result.pricing.taxAmount, 180);
+  assert.equal(result.pricing.shippingFee, 75.25);
+  assert.equal(result.pricing.totalAmount, 1255.25);
 });
 
 test('legacy pricing without GST breakdown markers stays distinguishable and unchanged', () => {

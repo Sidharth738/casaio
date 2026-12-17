@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Mail, Lock, User, Eye, EyeOff, AlertCircle, Loader2 } from 'lucide-react';
 import { getVerificationDeliveryMessage, type VerificationDelivery } from '@/lib/auth/verification-delivery';
+import { assertPolicyAcknowledged, CURRENT_POLICY_VERSIONS, POLICY_ACKNOWLEDGEMENT_DEFAULT } from '@/lib/auth/policy-acceptance';
 
 function RegisterForm() {
   const router = useRouter();
@@ -17,14 +18,14 @@ function RegisterForm() {
   const redirect = getSafeRedirect(requestedRedirect);
   const hasRequestedRedirect = Boolean(requestedRedirect && (redirect !== '/' || requestedRedirect === '/'));
 
-  const { registerWithEmail, loginWithGoogle } = useAuth();
+  const { registerWithEmail, registerWithGoogle } = useAuth();
 
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [agreeTerms, setAgreeTerms] = useState(true);
+  const [agreeTerms, setAgreeTerms] = useState(POLICY_ACKNOWLEDGEMENT_DEFAULT);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verificationEmail, setVerificationEmail] = useState<string | null>(null);
@@ -45,15 +46,17 @@ function RegisterForm() {
       return;
     }
 
-    if (!agreeTerms) {
-      setError('Please agree to the Terms of Service to create an account.');
+    try {
+      assertPolicyAcknowledged(agreeTerms);
+    } catch (error) {
+      setError((error as Error).message);
       return;
     }
 
     setIsLoading(true);
 
     try {
-      const result = await registerWithEmail(email, password, displayName);
+      const result = await registerWithEmail(email, password, displayName, agreeTerms);
       setVerificationEmail(email);
       setVerificationDelivery(result.verificationDelivery);
       setProfileSaved(result.profileSaved);
@@ -63,6 +66,8 @@ function RegisterForm() {
         setError('This email is still registered in Firebase Authentication. Deleting the Firestore profile does not delete the login account. Please sign in or use Forgot password.');
       } else if (code === 'auth/weak-password') {
         setError('Please choose a stronger password.');
+      } else if (code === 'auth/policy-acceptance-save-failed') {
+        setError('Your account was created, but we could not save the policy acknowledgement. Sign in with this account, then review both policies and acknowledge them to complete setup. If asked, verify your email first.');
       } else {
         setError((err as Error).message || 'Failed to create account. Please try again.');
       }
@@ -73,13 +78,22 @@ function RegisterForm() {
 
   const handleGoogleSignup = async () => {
     setError(null);
+    try {
+      assertPolicyAcknowledged(agreeTerms);
+    } catch (error) {
+      setError((error as Error).message);
+      return;
+    }
+
     setIsLoading(true);
     let role: string;
     try {
-      role = await loginWithGoogle();
+      role = await registerWithGoogle(agreeTerms);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code !== 'auth/popup-closed-by-user') {
+      if (code === 'auth/policy-acceptance-save-failed') {
+        setError((err as Error).message);
+      } else if (code !== 'auth/popup-closed-by-user') {
         setError((err as Error).message || 'Google registration was interrupted. Please try again.');
       }
       setIsLoading(false);
@@ -136,6 +150,28 @@ function RegisterForm() {
           <span>{error}</span>
         </div>
       )}
+
+      <div className="flex items-start gap-2 pt-1">
+        <input
+          id="terms"
+          type="checkbox"
+          checked={agreeTerms}
+          onChange={(e) => setAgreeTerms(e.target.checked)}
+          aria-required="true"
+          className="mt-0.5 rounded border-zinc-300 text-orange-600 focus:ring-orange-500"
+        />
+        <label htmlFor="terms" className="text-xs text-zinc-600 leading-normal">
+          I accept the{' '}
+          <Link href="/terms" className="text-zinc-900 underline hover:text-orange-700">
+            Terms of Service
+          </Link>{' '}
+          (revision {CURRENT_POLICY_VERSIONS.terms}) and acknowledge the{' '}
+          <Link href="/privacy" className="text-zinc-900 underline hover:text-orange-700">
+            Privacy Policy
+          </Link>{' '}
+          (revision {CURRENT_POLICY_VERSIONS.privacy}).
+        </label>
+      </div>
 
       {/* Google Sign Up */}
       <button
@@ -226,26 +262,6 @@ function RegisterForm() {
           onChange={(e) => setConfirmPassword(e.target.value)}
           leftIcon={<Lock className="w-4 h-4" />}
         />
-
-        <div className="flex items-start gap-2 pt-1">
-          <input
-            id="terms"
-            type="checkbox"
-            checked={agreeTerms}
-            onChange={(e) => setAgreeTerms(e.target.checked)}
-            className="mt-0.5 rounded border-zinc-300 text-orange-600 focus:ring-orange-500"
-          />
-          <label htmlFor="terms" className="text-xs text-zinc-600 leading-normal">
-            I agree to the{' '}
-            <Link href="/terms" className="text-zinc-900 underline hover:text-orange-700">
-              Terms of Service
-            </Link>{' '}
-            and{' '}
-            <Link href="/privacy" className="text-zinc-900 underline hover:text-orange-700">
-              Privacy Policy
-            </Link>.
-          </label>
-        </div>
 
         <Button
           type="submit"

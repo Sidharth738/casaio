@@ -1,4 +1,4 @@
-export type NotificationType = 'order' | 'payment' | 'seller_application' | 'stock_alert' | 'system';
+export type NotificationType = 'order' | 'payment' | 'fulfillment' | 'return' | 'refund' | 'seller_application' | 'stock_alert' | 'system';
 
 export interface AppNotification {
   id: string;
