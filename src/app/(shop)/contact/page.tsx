@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { Container } from '@/components/ui/Container';
-import { createPageMetadata } from '@/lib/seo';
+import { JsonLd } from '@/components/seo/JsonLd';
+import { absoluteUrl, createPageMetadata } from '@/lib/seo';
 
 export const metadata: Metadata = createPageMetadata({
   title: 'Contact Casaio',
@@ -11,10 +12,24 @@ export const metadata: Metadata = createPageMetadata({
 export default function ContactPage() {
   return (
     <Container className="py-12 sm:py-16">
+      <JsonLd
+        data={{
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: absoluteUrl('/') },
+            { '@type': 'ListItem', position: 2, name: 'Contact Casaio', item: absoluteUrl('/contact') },
+          ],
+        }}
+      />
       <article className="mx-auto max-w-3xl space-y-6">
         <p className="text-xs font-semibold uppercase tracking-widest text-orange-700">Customer Care</p>
         <h1 className="font-serif text-3xl font-bold text-zinc-950 sm:text-4xl">Contact Casaio</h1>
         <div className="space-y-3 text-sm leading-7 text-zinc-600">
+          <p>
+            Casaio customer support serves customers shopping for home decor, furniture, and lighting
+            across India.
+          </p>
           <p>For help with an order or product question, use the Contact Us form on this page.</p>
           <p>
             You can also email{' '}

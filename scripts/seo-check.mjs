@@ -34,6 +34,12 @@ for (const route of ['/api/', '/admin', '/seller', '/account', '/checkout', '/ca
 if (!layoutSource.includes('metadataBase: new URL(SITE_URL)')) {
   failures.push('metadata: metadataBase is not connected to centralized SITE_URL');
 }
+if (!layoutSource.includes("'geo.region': 'IN'")) {
+  const seoSource = readFileSync('src/lib/seo.ts', 'utf8');
+  if (!seoSource.includes("'geo.region': 'IN'") || !seoSource.includes("name: 'India'")) {
+    failures.push('local SEO: India region and placename signals are missing');
+  }
+}
 for (const route of ['/privacy', '/terms']) {
   if (!sitemapSource.includes(`absoluteUrl('${route}')`)) {
     failures.push(`sitemap: missing indexable legal page ${route}`);

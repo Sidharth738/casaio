@@ -13,6 +13,12 @@ export const metadata: Metadata = {
     template: '%s | Casaio',
   },
   description: SITE_DESCRIPTION,
+  category: 'Home decor and furnishings',
+  other: {
+    'geo.region': 'IN',
+    'geo.placename': 'India',
+    'content-language': 'en-IN',
+  },
   keywords: [
     'Casaio',
     'luxury furniture',

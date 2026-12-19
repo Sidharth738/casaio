@@ -83,6 +83,13 @@ export default async function HomePage() {
 
   return (
     <div className="flex flex-col space-y-16 sm:space-y-24 pb-20">
+      <section className="sr-only" aria-label="Casaio service area">
+        <h2>Home decor shopping across India</h2>
+        <p>
+          Casaio sells curated home decor, furniture, lighting, and home accessories to customers
+          across India. Prices are shown in INR and delivery availability is confirmed at checkout.
+        </p>
+      </section>
       
       {/* Hero Section */}
       <section className="relative overflow-hidden bg-[#F4F1EB] pt-12 pb-20 lg:pt-20 lg:pb-32 border-b border-zinc-200/60">

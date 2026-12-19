@@ -47,7 +47,19 @@ export function createPageMetadata({
   return {
     title,
     description,
-    alternates: { canonical: path },
+    alternates: {
+      canonical: path,
+      languages: {
+        'en-IN': path,
+        'x-default': path,
+      },
+    },
+    category: 'Home decor and furnishings',
+    other: {
+      'geo.region': 'IN',
+      'geo.placename': 'India',
+      'content-language': 'en-IN',
+    },
     openGraph: {
       title: socialTitle,
       description,
@@ -79,10 +91,16 @@ export const organizationJsonLd = {
   logo: absoluteUrl('/casaio-logo.jpeg'),
   description: SITE_DESCRIPTION,
   email: 'casaio.official@gmail.com',
-  areaServed: {
-    '@type': 'Country',
-    name: 'India',
-  },
+  areaServed: [
+    {
+      '@type': 'Country',
+      name: 'India',
+      identifier: 'IN',
+    },
+  ],
+  currenciesAccepted: 'INR',
+  paymentAccepted: 'Razorpay, UPI, Cards',
+  priceRange: 'INR',
   availableLanguage: ['English', 'Hindi'],
   contactPoint: {
     '@type': 'ContactPoint',
