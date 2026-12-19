@@ -86,6 +86,7 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
     ...legacyOrders.map(({ id, data }) => [`orders/${id}`, { customerId, ...data }]),
   ]);
   let orderCounter = 0;
+  let transactionCalls = 0;
   let transactionQueue = Promise.resolve();
 
   const makeRef = (collectionName, id) => ({
@@ -136,6 +137,7 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
     }));
 
   mock.method(adminDb, 'runTransaction', async (callback) => {
+    transactionCalls += 1;
     const run = transactionQueue.then(async () => {
       const writes = [];
       const transaction = {
@@ -229,7 +231,7 @@ function setupCouponCheckout(coupon, { productStock = 10, transactionProductStoc
     return createMockRequest(body);
   };
 
-  return { documents, request };
+  return { documents, request, getTransactionCalls: () => transactionCalls };
 }
 
 function validFirestoreCoupon(overrides = {}) {
@@ -252,6 +254,25 @@ function validFirestoreCoupon(overrides = {}) {
 function couponRequestId(suffix) {
   return `coupon-request-${suffix}-12345678`;
 }
+
+test('non-persisted local test quote cannot create an order or enter the order transaction', async () => {
+  const fixture = setupCouponCheckout(null);
+  const testQuoteId = 'local-test-quote-not-persisted';
+
+  const response = await POST(fixture.request(
+    couponRequestId('local-test-quote'),
+    '',
+    1,
+    { shippingQuoteId: testQuoteId },
+  ));
+  const body = await response.json();
+
+  assert.equal(response.status, 400);
+  assert.match(body.error, /valid shipping estimate is required/i);
+  assert.equal(fixture.getTransactionCalls(), 0);
+  assert.equal([...fixture.documents.keys()].some((path) => path.startsWith('orders/')), false);
+  assert.equal([...fixture.documents.keys()].some((path) => path.startsWith('payments/')), false);
+});
 
 function pickupFixture(supplierId) {
   const mapping = {

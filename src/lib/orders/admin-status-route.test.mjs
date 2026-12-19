@@ -17,7 +17,7 @@ Module._resolveFilename = function (request, ...args) {
   return originalResolveFilename.call(this, request, ...args);
 };
 const { adminAuth, adminDb } = await import('@/lib/firebase/admin');
-const { PATCH } = await import('@/app/api/admin/orders/[id]/route');
+const { PATCH } = await import('@/app/api/admin/orders/[orderId]/route');
 Module._resolveFilename = originalResolveFilename;
 
 let user;
@@ -82,23 +82,23 @@ afterEach(() => mock.restoreAll());
 
 test('generic admin status route rejects unauthenticated and non-admin callers', async () => {
   user = null;
-  assert.equal((await PATCH(request({ orderStatus: 'processing' }), { params: Promise.resolve({ id: 'order-1' }) })).status, 403);
+  assert.equal((await PATCH(request({ orderStatus: 'processing' }), { params: Promise.resolve({ orderId: 'order-1' }) })).status, 403);
   user = { uid: 'customer-1', role: 'customer', status: 'active' };
-  assert.equal((await PATCH(request({ orderStatus: 'processing' }), { params: Promise.resolve({ id: 'order-1' }) })).status, 403);
+  assert.equal((await PATCH(request({ orderStatus: 'processing' }), { params: Promise.resolve({ orderId: 'order-1' }) })).status, 403);
   user = { uid: 'seller-1', role: 'seller', status: 'active' };
-  assert.equal((await PATCH(request({ orderStatus: 'processing' }), { params: Promise.resolve({ id: 'order-1' }) })).status, 403);
+  assert.equal((await PATCH(request({ orderStatus: 'processing' }), { params: Promise.resolve({ orderId: 'order-1' }) })).status, 403);
 });
 
 test('generic admin status route blocks cancellation and unverified delivery', async () => {
   for (const orderStatus of ['cancelled', 'delivered']) {
-    const response = await PATCH(request({ orderStatus }), { params: Promise.resolve({ id: 'order-1' }) });
+    const response = await PATCH(request({ orderStatus }), { params: Promise.resolve({ orderId: 'order-1' }) });
     assert.equal(response.status, 409);
     assert.equal(records.get('orders/order-1').orderStatus, 'confirmed');
   }
 });
 
 test('generic admin status route allows safe nonterminal correction and validates multi-supplier state', async () => {
-  const safe = await PATCH(request({ orderStatus: 'processing', note: 'Admin correction' }), { params: Promise.resolve({ id: 'order-1' }) });
+  const safe = await PATCH(request({ orderStatus: 'processing', note: 'Admin correction' }), { params: Promise.resolve({ orderId: 'order-1' }) });
   assert.equal(safe.status, 200);
   assert.equal(records.get('orders/order-1').orderStatus, 'processing');
 
@@ -106,7 +106,7 @@ test('generic admin status route allows safe nonterminal correction and validate
     { fulfillmentStatus: 'dispatched', sellerId: 'seller-a' },
     { fulfillmentStatus: 'processing', sellerId: 'seller-b' },
   ] });
-  const invalidShipmentState = await PATCH(request({ orderStatus: 'shipped' }), { params: Promise.resolve({ id: 'order-1' }) });
+  const invalidShipmentState = await PATCH(request({ orderStatus: 'shipped' }), { params: Promise.resolve({ orderId: 'order-1' }) });
   assert.equal(invalidShipmentState.status, 409);
   assert.equal(records.get('orders/order-1').orderStatus, 'processing');
 });
@@ -121,7 +121,7 @@ test('generic admin status route hides unexpected server error details from the 
 
   const response = await PATCH(
     request({ orderStatus: 'processing' }),
-    { params: Promise.resolve({ id: 'order-1' }) },
+    { params: Promise.resolve({ orderId: 'order-1' }) },
   );
   const body = await response.json();
 

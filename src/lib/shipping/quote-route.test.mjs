@@ -11,6 +11,7 @@ const savedEnv = {
   SHIPROCKET_EMAIL: process.env.SHIPROCKET_EMAIL,
   SHIPROCKET_PASSWORD: process.env.SHIPROCKET_PASSWORD,
   SHIPROCKET_RATE_LOOKUPS_ENABLED: process.env.SHIPROCKET_RATE_LOOKUPS_ENABLED,
+  CASAIO_LOCAL_TEST_SHIPPING_QUOTE: process.env.CASAIO_LOCAL_TEST_SHIPPING_QUOTE,
 };
 
 const networkBlockedFetch = async () => {
@@ -41,9 +42,19 @@ afterEach(() => {
   }
 });
 
-function createQuoteRequest() {
+function createQuoteRequest({ clientTestControls = false } = {}) {
   return {
-    cookies: { get: (name) => (name === 'casaio_session' ? { value: 'valid-customer-session' } : undefined) },
+    url: clientTestControls
+      ? 'http://localhost/api/shipping/quote?testShippingQuote=true'
+      : 'http://localhost/api/shipping/quote',
+    headers: new Headers(clientTestControls ? { 'x-casaio-test-shipping-quote': 'true' } : {}),
+    cookies: {
+      get: (name) => name === 'casaio_session'
+        ? { value: 'valid-customer-session' }
+        : clientTestControls && name === 'casaio_test_shipping_quote'
+          ? { value: 'true' }
+          : undefined,
+    },
     json: async () => ({ addressId: 'addr-secret-1' }),
   };
 }
@@ -51,8 +62,10 @@ function createQuoteRequest() {
 function setupQuoteFirestore({
   packageDimensions = { weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 4 },
   packageDetailsUpdatedAt = '2026-12-10T10:00:00.000Z',
+  pickupMappingMissing = false,
 } = {}) {
   mock.method(adminAuth, 'verifySessionCookie', async () => ({ uid: 'customer-secret-uid', email: 'customer@secret.test' }));
+  const collectionCalls = [];
   const documents = new Map([
     ['users/customer-secret-uid', { role: 'customer', status: 'active' }],
     ['carts/customer-secret-uid', { items: [{ productId: 'prod-1', quantity: 1 }] }],
@@ -92,7 +105,7 @@ function setupQuoteFirestore({
       createdAt: '2026-12-01T00:00:00.000Z',
       updatedAt: '2026-12-01T00:00:00.000Z',
     }],
-    ['supplierPickupMappings/seller-1', {
+    ...(!pickupMappingMissing ? [['supplierPickupMappings/seller-1', {
       id: 'seller-1',
       supplierId: 'seller-1',
       status: 'active',
@@ -111,21 +124,95 @@ function setupQuoteFirestore({
         postalCode: '302002',
       },
       updatedAt: '2026-12-01T00:00:00.000Z',
-    }],
+    }]] : []),
     ['sellers/seller-1', { status: 'approved' }],
     ['users/seller-1', { role: 'seller', status: 'active' }],
   ]);
 
-  mock.method(adminDb, 'collection', (name) => (
-    name === 'policyAcceptances'
+  mock.method(adminDb, 'collection', (name) => {
+    collectionCalls.push(name);
+    return name === 'policyAcceptances'
       ? currentPolicyAcceptanceCollection()
       : {
           doc: (id) => ({
             get: async () => ({ exists: documents.has(`${name}/${id}`), id, data: () => documents.get(`${name}/${id}`) }),
           }),
-        }
-  ));
+        };
+  });
+  return { collectionCalls, documents };
 }
+
+test('local development mock returns a non-persisted ₹5 quote without network or provider calls', async () => {
+  const { collectionCalls } = setupQuoteFirestore({ pickupMappingMissing: true });
+  process.env.NODE_ENV = 'development';
+  process.env.CASAIO_LOCAL_TEST_SHIPPING_QUOTE = 'true';
+  const fetchUrls = [];
+  activeFetch = async (url) => {
+    fetchUrls.push(String(url));
+    throw new Error('Mock quote must not perform network requests.');
+  };
+
+  const response = await POST(createQuoteRequest());
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(Object.keys(body).sort(), [
+    'currency', 'expiresAt', 'parcelCount', 'quoteId', 'requiresAcknowledgement', 'shippingAmount', 'testEstimate',
+  ]);
+  assert.equal(body.quoteId, 'local-test-quote-not-persisted');
+  assert.equal(body.currency, 'INR');
+  assert.equal(body.shippingAmount, 5);
+  assert.equal(body.parcelCount, 1);
+  assert.equal(body.requiresAcknowledgement, false);
+  assert.equal(body.testEstimate, true);
+  assert.ok(Date.parse(body.expiresAt) > Date.now());
+  assert.deepEqual(fetchUrls, []);
+  assert.equal(collectionCalls.includes('supplierPickupMappings'), false);
+  assert.equal(collectionCalls.includes('shippingQuotes'), false);
+  assert.equal(collectionCalls.includes('orders'), false);
+});
+
+test('client query, cookie and header cannot enable the local mock without the server opt-in', async () => {
+  const { collectionCalls } = setupQuoteFirestore({ pickupMappingMissing: true });
+  process.env.NODE_ENV = 'development';
+  delete process.env.CASAIO_LOCAL_TEST_SHIPPING_QUOTE;
+  const fetchUrls = [];
+  activeFetch = async (url) => {
+    fetchUrls.push(String(url));
+    return new Response(JSON.stringify({ result: [1, 300] }), { status: 200 });
+  };
+
+  const response = await POST(createQuoteRequest({ clientTestControls: true }));
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /pickup location is not ready/i);
+  assert.equal(body.testEstimate, undefined);
+  assert.ok(collectionCalls.includes('supplierPickupMappings'));
+  assert.ok(fetchUrls.every((url) => url.startsWith('https://secret-upstash-host.upstash.io')));
+  assert.equal(fetchUrls.some((url) => /shiprocket/i.test(url)), false);
+});
+
+test('production ignores the local mock flag and still enforces pickup mapping eligibility', async () => {
+  const { collectionCalls } = setupQuoteFirestore({ pickupMappingMissing: true });
+  configureProdEnv();
+  process.env.CASAIO_LOCAL_TEST_SHIPPING_QUOTE = 'true';
+  const fetchUrls = [];
+  activeFetch = async (url) => {
+    fetchUrls.push(String(url));
+    return new Response(JSON.stringify({ result: [1, 300] }), { status: 200 });
+  };
+
+  const response = await POST(createQuoteRequest({ clientTestControls: true }));
+  const body = await response.json();
+
+  assert.equal(response.status, 422);
+  assert.match(body.error, /pickup location is not ready/i);
+  assert.equal(body.testEstimate, undefined);
+  assert.ok(collectionCalls.includes('supplierPickupMappings'));
+  assert.ok(fetchUrls.length > 0);
+  assert.equal(fetchUrls.some((url) => /shiprocket/i.test(url)), false);
+});
 
 test('quote rejects missing product package details before reaching Shiprocket', async () => {
   setupQuoteFirestore({ packageDimensions: null });

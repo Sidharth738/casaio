@@ -39,8 +39,9 @@ const firebaseExpected = {
   FIREBASE_PROJECT_ID: 'demo-casaio-rules',
   NEXT_PUBLIC_FIREBASE_PROJECT_ID: 'demo-casaio-rules',
   FIRESTORE_EMULATOR_HOST: '127.0.0.1:18080',
-  FIREBASE_AUTH_EMULATOR_HOST: 'http://127.0.0.1:9099',
-  FIREBASE_STORAGE_EMULATOR_HOST: 'http://127.0.0.1:9199',
+  FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099',
+  FIREBASE_STORAGE_EMULATOR_HOST: '127.0.0.1:9199',
+  STORAGE_EMULATOR_HOST: 'http://127.0.0.1:9199',
 };
 
 record('nodeEnvironmentDevelopment', process.env.NODE_ENV === 'development');

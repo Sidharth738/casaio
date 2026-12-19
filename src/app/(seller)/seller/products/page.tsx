@@ -19,24 +19,38 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { formatCurrency } from '@/lib/utils';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
-import { ProductShippingReadiness, type ProductShippingReadinessSummary } from '@/components/product/ProductShippingReadiness';
+import { ProductReadinessUnavailableNotice, ProductShippingReadiness } from '@/components/product/ProductShippingReadiness';
+import type { ProductShippingReadinessCheckState, ProductShippingReadinessSummary } from '@/lib/shipping/product-readiness';
+import { requestProductShippingReadiness } from '@/lib/shipping/readiness-request';
 
 export default function SellerProductsPage() {
   const { user } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
-  const [shippingReadiness, setShippingReadiness] = useState<Record<string, ProductShippingReadinessSummary>>({});
+  const [readinessRetryCount, setReadinessRetryCount] = useState(0);
+  const [readinessResult, setReadinessResult] = useState<{
+    requestKey: string;
+    state: Exclude<ProductShippingReadinessCheckState, 'loading'>;
+    data: Record<string, ProductShippingReadinessSummary>;
+  }>({ requestKey: '', state: 'unavailable', data: {} });
   const [isFetched, setIsFetched] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'draft' | 'low_stock'>('all');
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const loading = !isFetched && Boolean(user);
+  const userId = user?.uid;
+  const readinessRequestKey = `${userId || 'signed-out'}:${readinessRetryCount}`;
+  const readinessResultIsCurrent = readinessResult.requestKey === readinessRequestKey;
+  const shippingReadinessState: ProductShippingReadinessCheckState = readinessResultIsCurrent
+    ? readinessResult.state
+    : 'loading';
+  const shippingReadiness = readinessResultIsCurrent ? readinessResult.data : {};
 
   useEffect(() => {
     let isMounted = true;
-    if (!user) return;
+    if (!userId) return;
 
-    getSellerProducts(user.uid)
+    getSellerProducts(userId)
       .then((data) => {
         if (isMounted) setProducts(data);
       })
@@ -45,20 +59,36 @@ export default function SellerProductsPage() {
         if (isMounted) setIsFetched(true);
       });
 
-    fetch('/api/shipping/product-readiness')
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Shipping readiness is unavailable.');
-        return response.json();
+    return () => {
+      isMounted = false;
+    };
+  }, [userId]);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!userId) return;
+
+    void requestProductShippingReadiness()
+      .then((readiness) => {
+        if (!isMounted) return;
+        setReadinessResult({ requestKey: readinessRequestKey, state: 'available', data: readiness });
       })
-      .then((data: { readiness?: Record<string, ProductShippingReadinessSummary> }) => {
-        if (isMounted && data.readiness) setShippingReadiness(data.readiness);
-      })
-      .catch(() => {});
+      .catch(() => {
+        if (!isMounted) return;
+        setReadinessResult({ requestKey: readinessRequestKey, state: 'unavailable', data: {} });
+      });
 
     return () => {
       isMounted = false;
     };
-  }, [user]);
+  }, [userId, readinessRequestKey]);
+
+  const retryShippingReadiness = () => {
+    setReadinessRetryCount((count) => count + 1);
+  };
+
+  const readinessResultsMissing = shippingReadinessState === 'available' &&
+    products.some((product) => !shippingReadiness[product.id]);
 
   const handleStockChange = async (productId: string, newStock: number) => {
     try {
@@ -164,6 +194,14 @@ export default function SellerProductsPage() {
           ))}
         </div>
       </div>
+
+      {(shippingReadinessState === 'unavailable' || readinessResultsMissing ||
+        (readinessRetryCount > 0 && shippingReadinessState === 'loading')) && (
+        <ProductReadinessUnavailableNotice
+          onRetry={retryShippingReadiness}
+          isRetrying={shippingReadinessState === 'loading'}
+        />
+      )}
 
       {/* Products Table or State */}
       {loading ? (
@@ -294,7 +332,11 @@ export default function SellerProductsPage() {
                       </td>
 
                       <td className="py-4 px-4">
-                        <ProductShippingReadiness product={p} readiness={shippingReadiness[p.id]} />
+                        <ProductShippingReadiness
+                          product={p}
+                          readiness={shippingReadiness[p.id]}
+                          checkState={shippingReadinessState}
+                        />
                       </td>
 
                       {/* Sales */}

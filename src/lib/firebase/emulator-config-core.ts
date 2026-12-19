@@ -41,14 +41,19 @@ export function resolveFirebaseEmulatorConfiguration(
     throw new Error('Local Firebase emulators cannot be enabled in production.');
   }
 
-  const projectIds = [
-    env.FIREBASE_PROJECT_ID,
-    env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-    env.GCLOUD_PROJECT,
-    env.GOOGLE_CLOUD_PROJECT,
-  ].map(configured).filter((value): value is string => Boolean(value));
-  if (projectIds.some((projectId) => projectId !== LOCAL_FIREBASE_EMULATOR_PROJECT_ID)) {
-    throw new Error('Local Firebase emulator mode requires the explicit demo project ID.');
+  const configuredProjectIds = [
+    ['FIREBASE_PROJECT_ID', env.FIREBASE_PROJECT_ID],
+    ['NEXT_PUBLIC_FIREBASE_PROJECT_ID', env.NEXT_PUBLIC_FIREBASE_PROJECT_ID],
+    ['GCLOUD_PROJECT', env.GCLOUD_PROJECT],
+    ['GOOGLE_CLOUD_PROJECT', env.GOOGLE_CLOUD_PROJECT],
+  ] as const;
+  const conflictingProjectIdNames = configuredProjectIds
+    .filter(([, value]) => configured(value) !== undefined && configured(value) !== LOCAL_FIREBASE_EMULATOR_PROJECT_ID)
+    .map(([name]) => name);
+  if (conflictingProjectIdNames.length > 0) {
+    throw new Error(
+      `Local Firebase emulator mode requires the explicit demo project ID; set these variables to ${LOCAL_FIREBASE_EMULATOR_PROJECT_ID}: ${conflictingProjectIdNames.join(', ')}.`,
+    );
   }
 
   const expectedHosts = [

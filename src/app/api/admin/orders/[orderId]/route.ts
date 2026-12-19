@@ -6,11 +6,11 @@ import { validateAdminOrderStatusOverride } from '@/lib/orders/admin-status-over
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
+  { params }: { params: Promise<{ orderId: string }> }
 ) {
   try {
     if (!await requireServerRole(req, ['admin'])) return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
-    const { id } = await params;
+    const { orderId } = await params;
     const body = await req.json();
     const { orderStatus, note } = body as {
       orderStatus: OrderStatus;
@@ -21,7 +21,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Order status is required' }, { status: 400 });
     }
 
-    const orderRef = adminDb.collection('orders').doc(id);
+    const orderRef = adminDb.collection('orders').doc(orderId);
     const result = await adminDb.runTransaction(async (transaction) => {
       const snap = await transaction.get(orderRef);
       if (!snap.exists) return { kind: 'not_found' as const };

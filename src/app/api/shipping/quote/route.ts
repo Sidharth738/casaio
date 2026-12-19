@@ -22,6 +22,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 120;
 
 const QuoteRequestSchema = z.object({ addressId: z.string().min(1).max(150) }).strict();
+const LOCAL_TEST_SHIPPING_FEE_INR = 5;
 const CartLineSchema = z.object({
   productId: z.string().min(1).max(150),
   variantSku: z.string().max(150).optional(),
@@ -143,6 +144,20 @@ export async function POST(request: NextRequest) {
   try { body = await request.json(); } catch { return NextResponse.json({ error: 'Invalid shipping quote request.' }, { status: 400 }); }
   const parsedRequest = QuoteRequestSchema.safeParse(body);
   if (!parsedRequest.success) return NextResponse.json({ error: 'Select a saved delivery address to calculate shipping.' }, { status: 400 });
+
+  // This server-only opt-in is available exclusively in `next dev`. It returns
+  // no persisted quote and is never read from request parameters, headers or cookies.
+  if (process.env.NODE_ENV === 'development' && process.env.CASAIO_LOCAL_TEST_SHIPPING_QUOTE === 'true') {
+    return NextResponse.json({
+      quoteId: 'local-test-quote-not-persisted',
+      currency: 'INR',
+      shippingAmount: LOCAL_TEST_SHIPPING_FEE_INR,
+      parcelCount: 1,
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      requiresAcknowledgement: false,
+      testEstimate: true,
+    }, { headers: { 'Cache-Control': 'no-store' } });
+  }
 
   try {
     await awaitShippingQuoteOperation(() => consumeShippingQuoteRequestLimit(user.uid), requestDeadlineAt);

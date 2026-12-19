@@ -26,6 +26,7 @@ import {
 } from '@/lib/firebase/firestore';
 import { AddressCard } from '@/components/address/AddressCard';
 import { AddressForm } from '@/components/address/AddressForm';
+import { CheckoutGrandTotal, CheckoutShippingQuoteSummary } from '@/components/checkout/CheckoutShippingQuoteSummary';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useCurrency } from '@/hooks/useCurrency';
@@ -119,6 +120,7 @@ interface ShippingQuoteClient {
   parcelCount: number;
   expiresAt: string;
   inputFingerprint: string;
+  isTestEstimate: boolean;
 }
 
 type CheckoutPaymentState = 'confirmed' | 'pending' | 'reconciliation_required' | 'failed' | 'cancelled';
@@ -353,6 +355,10 @@ export default function CheckoutPage() {
         setCheckoutError(typeof data?.error === 'string' ? data.error : 'Shipping could not be estimated. You cannot place an order until a valid estimate is available.');
         return false;
       }
+      if (data.testEstimate === true && process.env.NODE_ENV !== 'development') {
+        setCheckoutError('A test shipping estimate cannot be used outside local development.');
+        return false;
+      }
       const nextQuote: ShippingQuoteClient = {
         quoteId: data.quoteId,
         currency: 'INR',
@@ -361,6 +367,7 @@ export default function CheckoutPage() {
         parcelCount: Number.isSafeInteger(data.parcelCount) && data.parcelCount > 0 ? data.parcelCount : 1,
         expiresAt: data.expiresAt,
         inputFingerprint: JSON.stringify([user.uid, selectedAddress.id, localCartFingerprint]),
+        isTestEstimate: data.testEstimate === true,
       };
       shippingQuoteRef.current = nextQuote;
       setShippingQuote(nextQuote);
@@ -467,6 +474,11 @@ export default function CheckoutPage() {
     }
 
     if (paymentNeedsReview && !isResumingPayment) return;
+
+    if (!isResumingPayment && currentShippingQuote?.isTestEstimate) {
+      setCheckoutError('This TEST shipping estimate is for preview only. Orders and payments are disabled.');
+      return;
+    }
 
     if (!isResumingPayment && !termsAcknowledged) {
       setCheckoutError('Please review and acknowledge the Terms of Service before placing your order.');
@@ -1242,12 +1254,12 @@ export default function CheckoutPage() {
                     </div>
                   )}
 
-                  <div className="flex justify-between text-zinc-600">
-                    <span>Shipping charge</span>
-                    <span className="font-mono font-medium text-zinc-900">
-                      {shippingQuoteLoading ? 'Calculating...' : currentShippingQuote ? formatPrice(currentShippingQuote.shippingAmount) : 'Estimate unavailable'}
-                    </span>
-                  </div>
+                  <CheckoutShippingQuoteSummary
+                    shippingAmount={currentShippingQuote?.shippingAmount ?? null}
+                    isLoading={shippingQuoteLoading}
+                    isTestEstimate={currentShippingQuote?.isTestEstimate === true}
+                    formatPrice={formatPrice}
+                  />
 
                   <div className="flex justify-between text-zinc-400 text-[11px]">
                     <span>{taxPresentation.taxLabel}</span>
@@ -1256,14 +1268,11 @@ export default function CheckoutPage() {
                     </span>
                   </div>
 
-                  <div className="pt-3 border-t border-zinc-200/80 flex justify-between items-baseline">
-                    <span className="font-serif font-bold text-base text-zinc-950">
-                      Grand Total
-                    </span>
-                    <span className="font-serif font-bold text-xl text-zinc-950">
-                      {currentShippingQuote ? formatPrice(grandTotal) : 'Unavailable'}
-                    </span>
-                  </div>
+                  <CheckoutGrandTotal
+                    grandTotal={currentShippingQuote ? grandTotal : null}
+                    formatPrice={formatPrice}
+                  />
+
                 </div>
 
                 {!activePaymentAttempt?.retryAvailable && (
@@ -1302,6 +1311,8 @@ export default function CheckoutPage() {
                       ? 'Payment Status Needs Review'
                       : activePaymentAttempt?.retryAvailable
                         ? 'Resume Existing Payment'
+                        : currentShippingQuote?.isTestEstimate
+                          ? 'TEST Estimate — Payment Disabled'
                         : currentShippingQuote
                           ? `Pay ${formatPrice(grandTotal)} Securely`
                           : 'Waiting for shipping estimate'}

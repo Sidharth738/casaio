@@ -19,22 +19,36 @@ import { getAllProductsAdmin } from '@/lib/firebase/firestore';
 import { Button } from '@/components/ui/Button';
 import { formatCurrency } from '@/lib/utils';
 import { SafeProductImage } from '@/components/product/SafeProductImage';
-import { ProductShippingReadiness, type ProductShippingReadinessSummary } from '@/components/product/ProductShippingReadiness';
+import { ProductReadinessUnavailableNotice, ProductShippingReadiness } from '@/components/product/ProductShippingReadiness';
+import type { ProductShippingReadinessCheckState, ProductShippingReadinessSummary } from '@/lib/shipping/product-readiness';
+import { requestProductShippingReadiness } from '@/lib/shipping/readiness-request';
 
 export default function AdminProductsPage() {
   const { user } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
-  const [shippingReadiness, setShippingReadiness] = useState<Record<string, ProductShippingReadinessSummary>>({});
+  const [readinessRetryCount, setReadinessRetryCount] = useState(0);
+  const [readinessResult, setReadinessResult] = useState<{
+    requestKey: string;
+    state: Exclude<ProductShippingReadinessCheckState, 'loading'>;
+    data: Record<string, ProductShippingReadinessSummary>;
+  }>({ requestKey: '', state: 'unavailable', data: {} });
+  const userId = user?.uid;
   const [isFetched, setIsFetched] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'draft' | 'archived' | 'featured'>('all');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
 
   const loading = !isFetched && Boolean(user);
+  const readinessRequestKey = `${userId || 'signed-out'}:${readinessRetryCount}`;
+  const readinessResultIsCurrent = readinessResult.requestKey === readinessRequestKey;
+  const shippingReadinessState: ProductShippingReadinessCheckState = readinessResultIsCurrent
+    ? readinessResult.state
+    : 'loading';
+  const shippingReadiness = readinessResultIsCurrent ? readinessResult.data : {};
 
   useEffect(() => {
     let isMounted = true;
-    if (!user) return;
+    if (!userId) return;
 
     getAllProductsAdmin()
       .then((data) => {
@@ -45,20 +59,36 @@ export default function AdminProductsPage() {
         if (isMounted) setIsFetched(true);
       });
 
-    fetch('/api/shipping/product-readiness')
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Shipping readiness is unavailable.');
-        return response.json();
+    return () => {
+      isMounted = false;
+    };
+  }, [userId]);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!userId) return;
+
+    void requestProductShippingReadiness()
+      .then((readiness) => {
+        if (!isMounted) return;
+        setReadinessResult({ requestKey: readinessRequestKey, state: 'available', data: readiness });
       })
-      .then((data: { readiness?: Record<string, ProductShippingReadinessSummary> }) => {
-        if (isMounted && data.readiness) setShippingReadiness(data.readiness);
-      })
-      .catch(() => {});
+      .catch(() => {
+        if (!isMounted) return;
+        setReadinessResult({ requestKey: readinessRequestKey, state: 'unavailable', data: {} });
+      });
 
     return () => {
       isMounted = false;
     };
-  }, [user]);
+  }, [userId, readinessRequestKey]);
+
+  const retryShippingReadiness = () => {
+    setReadinessRetryCount((count) => count + 1);
+  };
+
+  const readinessResultsMissing = shippingReadinessState === 'available' &&
+    products.some((product) => !shippingReadiness[product.id]);
 
   const handleToggleFeatured = async (product: Product) => {
     try {
@@ -156,6 +186,9 @@ export default function AdminProductsPage() {
           <p className="text-xs text-zinc-500 mt-1">
             Platform-wide merchandising oversight, featured dropship curation, and publication controls.
           </p>
+          <p className="mt-2 max-w-3xl text-xs text-zinc-600">
+            Product Active means it is listed. Seller Approved means the seller application passed review. Shipping Ready means package details, seller account and pickup mapping checks passed; these statuses are separate.
+          </p>
         </div>
 
         <div className="flex items-center justify-between sm:justify-end gap-4">
@@ -169,6 +202,14 @@ export default function AdminProductsPage() {
           </Link>
         </div>
       </div>
+
+      {(shippingReadinessState === 'unavailable' || readinessResultsMissing ||
+        (readinessRetryCount > 0 && shippingReadinessState === 'loading')) && (
+        <ProductReadinessUnavailableNotice
+          onRetry={retryShippingReadiness}
+          isRetrying={shippingReadinessState === 'loading'}
+        />
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white rounded-xl border border-zinc-200/80 p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -311,7 +352,11 @@ export default function AdminProductsPage() {
                       </td>
 
                       <td className="py-4 px-4">
-                        <ProductShippingReadiness product={p} readiness={shippingReadiness[p.id]} />
+                        <ProductShippingReadiness
+                          product={p}
+                          readiness={shippingReadiness[p.id]}
+                          checkState={shippingReadinessState}
+                        />
                       </td>
 
                       {/* Action */}

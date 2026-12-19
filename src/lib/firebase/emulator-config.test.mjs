@@ -35,6 +35,32 @@ test('local emulator mode pins Auth, Firestore, and Storage to loopback demo end
   });
 });
 
+test('browser and Admin project ID variables can be aligned to the explicit demo project', () => {
+  const alignedLocalEnvironment = {
+    ...localEnvironment,
+    FIREBASE_PROJECT_ID: LOCAL_FIREBASE_EMULATOR_PROJECT_ID,
+    NEXT_PUBLIC_FIREBASE_PROJECT_ID: LOCAL_FIREBASE_EMULATOR_PROJECT_ID,
+    GCLOUD_PROJECT: LOCAL_FIREBASE_EMULATOR_PROJECT_ID,
+    GOOGLE_CLOUD_PROJECT: LOCAL_FIREBASE_EMULATOR_PROJECT_ID,
+    FIRESTORE_EMULATOR_HOST: LOCAL_FIREBASE_EMULATOR_ENDPOINTS.firestore,
+    FIREBASE_AUTH_EMULATOR_HOST: LOCAL_FIREBASE_EMULATOR_ENDPOINTS.auth,
+    FIREBASE_STORAGE_EMULATOR_HOST: LOCAL_FIREBASE_EMULATOR_ENDPOINTS.storage,
+    STORAGE_EMULATOR_HOST: `http://${LOCAL_FIREBASE_EMULATOR_ENDPOINTS.storage}`,
+  };
+  const configuration = resolveFirebaseEmulatorConfiguration(alignedLocalEnvironment);
+
+  assert.equal(configuration.enabled, true);
+  assert.equal(configuration.projectId, LOCAL_FIREBASE_EMULATOR_PROJECT_ID);
+  assert.equal(configuration.firestoreHost, LOCAL_FIREBASE_EMULATOR_ENDPOINTS.firestore);
+  assert.equal(configuration.authHost, LOCAL_FIREBASE_EMULATOR_ENDPOINTS.auth);
+  assert.equal(configuration.storageHost, LOCAL_FIREBASE_EMULATOR_ENDPOINTS.storage);
+
+  const preflightSource = readFileSync(resolve(process.cwd(), 'scripts/local-config-preflight.mjs'), 'utf8');
+  assert.match(preflightSource, /FIREBASE_AUTH_EMULATOR_HOST:\s*'127\.0\.0\.1:9099'/);
+  assert.match(preflightSource, /FIREBASE_STORAGE_EMULATOR_HOST:\s*'127\.0\.0\.1:9199'/);
+  assert.match(preflightSource, /STORAGE_EMULATOR_HOST:\s*'http:\/\/127\.0\.0\.1:9199'/);
+});
+
 test('the emulator flag is opt-in and leaves ordinary configuration unchanged', () => {
   assert.deepEqual(resolveFirebaseEmulatorConfiguration({
     NODE_ENV: 'production',
@@ -49,10 +75,18 @@ test('emulator mode rejects production runtime and non-demo project IDs', () => 
   }), /cannot be enabled in production/);
 
   for (const key of ['FIREBASE_PROJECT_ID', 'NEXT_PUBLIC_FIREBASE_PROJECT_ID', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT']) {
-    assert.throws(() => resolveFirebaseEmulatorConfiguration({
-      ...localEnvironment,
-      [key]: 'production-project',
-    }), /explicit demo project ID/);
+    assert.throws(
+      () => resolveFirebaseEmulatorConfiguration({
+        ...localEnvironment,
+        [key]: 'production-project',
+      }),
+      (error) => {
+        assert.match(error.message, /explicit demo project ID/);
+        assert.match(error.message, new RegExp(key));
+        assert.doesNotMatch(error.message, /production-project/);
+        return true;
+      },
+    );
   }
 });
 

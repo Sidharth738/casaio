@@ -2,7 +2,7 @@ import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { adminAuth, adminDb } from '@/lib/firebase/admin';
 import { currentPolicyAcceptanceCollection } from '../firebase/policy-acceptance-test-fixture.mjs';
-import { POST } from '@/app/api/admin/orders/[id]/assignments/route';
+import { POST } from '@/app/api/admin/orders/[orderId]/assignments/route';
 
 const request = (body) => ({ cookies: { get: (name) => name === 'casaio_session' ? { value: 'admin-session' } : undefined }, json: async () => body });
 
@@ -38,7 +38,7 @@ async function withFixture({ paymentStatus = 'captured', reconciliationRequired 
     set: (_documentRef, values) => { historyEvent = values; },
   }));
   try {
-    const response = await POST(request(body), { params: Promise.resolve({ id: 'order-1' }) });
+    const response = await POST(request(body), { params: Promise.resolve({ orderId: 'order-1' }) });
     return { response, updated, historyEvent, order };
   } finally { mock.restoreAll(); }
 }

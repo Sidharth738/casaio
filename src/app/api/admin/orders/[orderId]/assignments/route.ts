@@ -7,12 +7,12 @@ import type { FulfillmentStatus, Order, OrderItem } from '@/types';
 
 interface RouteError extends Error { statusCode?: number }
 
-export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ orderId: string }> }) {
   const actor = await requireServerRole(req, ['admin']);
   if (!actor) return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
 
   try {
-    const { id: orderId } = await params;
+    const { orderId } = await params;
     const body = await req.json() as {
       itemId?: string;
       legacyItemIndex?: number;
