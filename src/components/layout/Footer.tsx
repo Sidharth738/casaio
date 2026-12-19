@@ -144,7 +144,7 @@ export function Footer() {
       {/* Bottom Bar: Copyright & Payment Methods */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 border-t border-zinc-900 flex flex-col sm:flex-row items-center justify-between gap-4">
         <p className="text-xs text-zinc-500">
-          &copy; {new Date().getFullYear()} Casaio Inc. All rights reserved. Crafted for sophisticated modern living.
+          &copy; {new Date().getFullYear()} Casaio. All rights reserved. Crafted for sophisticated modern living.
         </p>
 
         {/* Payment Badges */}

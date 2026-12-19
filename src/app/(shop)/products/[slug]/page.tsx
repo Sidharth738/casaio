@@ -98,6 +98,14 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
           '@type': 'Product',
           name: product.title,
           description: productDescription,
+          brand: {
+            '@type': 'Brand',
+            name: 'Casaio',
+          },
+          seller: {
+            '@type': 'Organization',
+            name: product.sellerStoreName,
+          },
           image: product.images
             .filter((image) => image.url && image.mediaType !== 'video')
             .map((image) => getSafeProductImageSource(image.url, product.id))

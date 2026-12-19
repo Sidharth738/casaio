@@ -77,7 +77,26 @@ export const organizationJsonLd = {
   name: SITE_NAME,
   url: SITE_URL,
   logo: absoluteUrl('/casaio-logo.jpeg'),
+  description: SITE_DESCRIPTION,
   email: 'casaio.official@gmail.com',
+  areaServed: {
+    '@type': 'Country',
+    name: 'India',
+  },
+  availableLanguage: ['English', 'Hindi'],
+  contactPoint: {
+    '@type': 'ContactPoint',
+    contactType: 'customer support',
+    email: 'casaio.official@gmail.com',
+    areaServed: 'IN',
+    availableLanguage: ['English', 'Hindi'],
+  },
+  knowsAbout: [
+    'Home decor',
+    'Furniture',
+    'Decorative lighting',
+    'Online shopping',
+  ],
   sameAs: ['https://www.instagram.com/casaio.official/'],
 };
 
@@ -88,4 +107,13 @@ export const websiteJsonLd = {
   name: SITE_NAME,
   url: SITE_URL,
   publisher: { '@id': `${SITE_URL}/#organization` },
+  inLanguage: 'en-IN',
+  potentialAction: {
+    '@type': 'SearchAction',
+    target: {
+      '@type': 'EntryPoint',
+      urlTemplate: `${SITE_URL}/products?q={search_term_string}`,
+    },
+    'query-input': 'required name=search_term_string',
+  },
 };

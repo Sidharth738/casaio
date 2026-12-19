@@ -39,6 +39,11 @@ for (const route of ['/privacy', '/terms']) {
     failures.push(`sitemap: missing indexable legal page ${route}`);
   }
 }
+for (const route of ['/faq', '/track-order']) {
+  if (!sitemapSource.includes(`absoluteUrl('${route}')`)) {
+    failures.push(`sitemap: missing public help page ${route}`);
+  }
+}
 if (!headerSource.includes("href: '/categories'") || !footerSource.includes('href="/categories"')) {
   failures.push('navigation: storefront links must route to the categories index, not stale category slugs');
 }

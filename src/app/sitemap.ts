@@ -28,6 +28,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: absoluteUrl('/products'), changeFrequency: 'daily', priority: 0.9 },
     { url: absoluteUrl('/categories'), changeFrequency: 'weekly', priority: 0.8 },
     { url: absoluteUrl('/contact'), changeFrequency: 'yearly', priority: 0.4 },
+    { url: absoluteUrl('/faq'), changeFrequency: 'monthly', priority: 0.6 },
+    { url: absoluteUrl('/track-order'), changeFrequency: 'monthly', priority: 0.4 },
     { url: absoluteUrl('/shipping-policy'), changeFrequency: 'yearly', priority: 0.4 },
     { url: absoluteUrl('/returns-refunds'), changeFrequency: 'yearly', priority: 0.4 },
     { url: absoluteUrl('/privacy'), changeFrequency: 'yearly', priority: 0.3 },
